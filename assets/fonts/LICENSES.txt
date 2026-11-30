@@ -1,0 +1,3 @@
+Fonts embedded in this site (subsets):
+- Liberation Serif (Regular, Italic, Bold) - SIL Open Font License 1.1
+- Inter (Regular, SemiBold, Bold) - SIL Open Font License 1.1

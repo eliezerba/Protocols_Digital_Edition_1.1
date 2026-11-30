@@ -1,73 +1,40 @@
-# Protocols Digital Research Edition - 2.3 (provisional)
+# Protocols · השוואת עדי נוסח — eLijah-Lab
 
-Version 2.3 is a **temporary De Michelis-based research environment built on the target architecture**. It is intended for internal scholarly use while documentary witness scans/transcriptions are prepared.
+אתר סטטי (בלי שרת ובלי תלות חיצונית) להשוואה בין Boutmy מהדורה 2, Boutmy מהדורה 3 ו-Sharapov 1905.
+שכבת הטקסטים בלבד. המערכת הקודמת (על בסיס De Michelis) כלולה בתיקייה `legacy/`, ויש אליה כפתור בראש האתר.
 
-## What is authoritative in this release
+התיעוד המלא (תוכני וטכני, תמונת מצב, מגבלות ואיך ממשיכים) נמצא **בתוך האתר**, בלשונית "תיעוד", בשלוש שפות.
 
-- Cesare G. De Michelis's reconstructed Russian text is the current **reference reconstruction**.
-- De Michelis's numbered critical apparatus is preserved.
-- Historical asterisk source notes are being separated from the running text as their own annotation layer.
-- K, A1, A2, N and B are **provisional continuous reconstructions derived from De Michelis's apparatus**. They are not documentary transcriptions and are expected to be replaced later.
+## העלאה ל-GitHub Pages (במקום המערכת הקודמת)
 
-## Research functions
+1. במאגר הקיים: למחוק את הקבצים הישנים בשורש (או לפתוח מאגר חדש).
+2. להעלות את **כל תוכן** החבילה הזו לשורש המאגר, כך ש-`index.html` יהיה בשורש (וגם `.nojekyll`, `assets/`, `legacy/`).
+3. Settings → Pages → Deploy from a branch → `main` → `/ (root)`.
+4. הכתובת הראשית היא האתר החדש, והמערכת הקודמת ב-`<כתובת>/legacy/`.
 
-- close reading with non-parallel witness structure;
-- configurable synopsis (choose organizing structure, visible witnesses and order);
-- textual difference highlighting;
-- search;
-- entity index and distant-reading views;
-- TEI downloads;
-- interactive De Michelis transmission model;
-- contextual Guide;
-- source-note inspector for historical `* / **` notes;
-- provenance/status labels distinguishing reconstruction from provisional derived witnesses.
+הסיסמה זהה לזו של המערכת הקודמת (כניסה אחת פותחת את שתיהן באותו כרטיסייה). זה מנעול נוחות בלבד, לא אבטחה אמיתית: הנתונים נמצאים בדף עצמו.
 
-## Architecture
+## סמל המעבדה
 
-Read **`docs/SYSTEM_ARCHITECTURE_v0.1.md`** first. It defines the target model: Work / Witness / Reconstruction / Locus / Reading / Note / Alignment / Entity / Concept / Hypothesis, with stable identifiers and replaceable witness layers.
+להניח את קובץ הסמל בשם `assets/lab-logo.svg` (או `.svg` אחר באותו שם). האתר טוען אותו אוטומטית בכותרת, במסך הכניסה, בדף הבית ובתחתית.
+כל עוד הקובץ חסר מוצג במקומו שם כתוב `eLijah-Lab` בצבעי המעבדה.
 
-`docs/architecture-manifest.json` maps the current 2.1 files to those target roles.
+## מבנה
 
-## TEI
+```
+index.html            האתר החדש
+assets/               style.css, app.js, i18n.js, docs.js, gate.js, data.js, fonts/
+legacy/               המערכת הקודמת (כולל כפתור חזרה לאתר החדש)
+tools/build_data.py   בונה את assets/data.js מפלט protocols-prep (יישור, פסקאות, קבוצות, קישורים)
+tools/test_ui.py      בדיקת עשן בדפדפן (Playwright)
+```
 
-The TEI package is in `tei/` and can also be downloaded from the interface. New in 2.1: `tei/analysis/source_notes.xml`.
+## בנייה מחדש (אחרי תיקונים)
 
-## Known limitations
+```bash
+cd protocols-prep && python build.py --test      # אחרי עדכון overrides/
+cd ../site && python3 tools/build_data.py ../protocols-prep/output assets/data.js
+python3 tools/test_ui.py                         # אופציונלי
+```
 
-- The witness texts remain apparatus-derived scaffolding.
-- The K provenance indicator is currently unit-level for explicitly long omissions (`usque ad`); span-level provenance is planned.
-- The current transmission graph is **De Michelis's model**, not the final project stemma.
-- Source notes have been extracted where the paired asterisk-note block is unambiguous; documentary witnesses will provide final verification.
-- De Michelis apparatus anomalies 380 and 2502 remain unresolved.
-
-## GitHub Pages
-
-Upload the contents of this folder to the repository root and enable **Settings -> Pages -> Deploy from a branch -> main -> /(root)**. No build step is required.
-
-The site remains an internal experimental interface and retains the password gate configured in the project.
-
-
-## 2.1 corrections
-- Exhaustive separation of historical `(*)` / `(**)` source notes from Protocol II.
-- Printed-heading-based protocol segmentation correction.
-- Span-level provisional provenance of De Michelis against apparatus-derived K.
-See `docs/release_notes_2.1.md`.
-
-
-## Version 2.2 additions
-
-- **3,603 canonical loci** independent of witness protocol numbering (`research/canonical_loci.json`, `tei/analysis/canonical_loci.xml`).
-- Documentary witness TEI template + Relax NG validator (`tei/templates/`, `tei/schema/documentary-witness.rng`).
-- Research annotation workspace and selection-based annotation from Close Reading.
-- Research annotations remain local to the browser until exported as JSON/TEI.
-- Architecture document updated to `docs/SYSTEM_ARCHITECTURE_v0.2.md`.
-
-
-## Version 2.3 additions
-
-- Detailed contextual Help catalogue inside the interface, including explicit status/limitations for provisional or not-yet-final functions.
-- Mandatory cumulative `docs/PROJECT_HISTORY_AND_DECISIONS.md` — update this file in every release.
-- `docs/WITNESS_INGESTION_CONTRACT.md` for externally transcribed witnesses (including eScriptorium PAGE/ALTO workflows).
-- Conservative PAGE XML / ALTO / TXT / TEI import adapters.
-- Synthetic ingestion smoke test and canonical-locus/ID consistency checker.
-- **No documentary witnesses were ingested in 2.3.**
+גופנים משובצים (תת-קבוצות): Liberation Serif ו-Inter, ברישיון SIL OFL. ראו `assets/fonts/LICENSES.txt`.

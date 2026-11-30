@@ -1,312 +1,884 @@
-const D=window.PROTOCOLS_DATA;
-const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
-const ALL=['reconstructed','K','A1','A2','N','B'], WITS=['K','A1','A2','N','B'];
-const TYPE_LABEL={persons:'Person',places:'Place',organizations:'Organization',works:'Work'};
-const esc=s=>(s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const styleFor=w=>D.witnessStyles?.[w]||{label:w,color:'#555',short:w};
-const witnessLabel=w=>styleFor(w).label||w;
-function parseRoute(){const raw=(location.hash||'#home').slice(1),[page,qs='']=raw.split('?');return {page:page||'home',p:new URLSearchParams(qs)}}
-function go(page,params={}){const q=new URLSearchParams();Object.entries(params).forEach(([k,v])=>{if(v!==undefined&&v!==null&&v!=='')q.set(k,v)});location.hash=page+(q.toString()?'?'+q:'')}
-function routeLink(page,params,label,cls=''){const q=new URLSearchParams();Object.entries(params||{}).forEach(([k,v])=>{if(v!==undefined&&v!==null&&v!=='')q.set(k,v)});return `<a class="${cls}" href="#${page}${q.toString()?'?'+q:''}">${label}</a>`}
-function norm(s){return (s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9]+/gi,' ').trim()}
-function romanLabel(s){return s?.type==='protocol'?'Protocol '+s.label:(s?.label||'')}
-function cssVar(w){return `style="--wit:${styleFor(w).color}"`}
-function witnessPill(w,label=witnessLabel(w)){return `<span class="wit-pill" ${cssVar(w)}><i></i>${esc(label)}</span>`}
-function clamp(n,a,b){return Math.max(a,Math.min(b,n))}
-function entityById(id){for(const [typ,arr] of Object.entries(D.entities)){const e=arr.find(x=>x.id===id);if(e)return {typ,e}}}
-function conceptById(id){return D.conceptIndex?.concepts?.find(x=>x.id===id)}
+/* Protocols comparison site — vanilla JS, no dependencies. Data: window.DATA (built by build_data.py). */
+(function(){
+'use strict';
+const D=window.DATA, S=D.S, N=D.N, F=D.F, NT=D.NT, P=D.P, U=D.U, NOTES=D.NOTES;
+const WIT=['B2','B3','SH'];
+const WCOL={B2:'var(--b2)',B3:'var(--b3)',SH:'var(--sh)'};
+const IT=1,CO=2,LA=4,SPB=8,ISW=16,UNR=32,BO=64;
+const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const store={get(k,d){try{const v=localStorage.getItem('prot.'+k);return v===null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('prot.'+k,JSON.stringify(v))}catch(e){}}};
+const state={lang:store.get('lang',(navigator.language||'he').slice(0,2)==='ru'?'ru':((navigator.language||'').slice(0,2)==='en'?'en':'he')),
+  dark:store.get('dark',window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches),
+  fs:store.get('fs',19), it:store.get('it',true), co:store.get('co',true), nt:store.get('nt',true),
+  caseDiff:store.get('caseDiff',false), punct:store.get('punct',true), norm:store.get('norm',false), diff:store.get('diff',true)};
+if(!I18N[state.lang]) state.lang='he';
+const T=k=>(I18N[state.lang][k]!==undefined?I18N[state.lang][k]:(I18N.en[k]!==undefined?I18N.en[k]:k));
+const wname=w=>T(w);
 
-// ---------- local-first research annotations ----------
-const ANN_KEY='protocols-research-annotations-v1';
-function loadResearchAnnotations(){try{return JSON.parse(localStorage.getItem(ANN_KEY)||'[]')}catch(e){return []}}
-function saveResearchAnnotations(xs){localStorage.setItem(ANN_KEY,JSON.stringify(xs));window.dispatchEvent(new CustomEvent('research-annotations-changed'))}
-function annotationTag(id){return D.annotationTaxonomy?.tags?.find(t=>t.id===id)}
-function lociForUnit(wit,unit){return (D.locusMap?.loci||[]).filter(l=>l.mappings?.[wit]?.unit_index===unit)}
-function locusForQuote(wit,unit,quote){const ls=lociForUnit(wit,unit);if(!quote)return ls.slice(0,1).map(x=>x.id);const nq=norm(quote);const hits=ls.filter(x=>nq&&norm(x.incipit).includes(nq.slice(0,Math.min(25,nq.length))));return (hits.length?hits:ls.slice(0,1)).map(x=>x.id).slice(0,3)}
-function selectionQuote(){const sel=window.getSelection();if(!sel||sel.rangeCount===0)return '';const r=sel.getRangeAt(0),c=$('#readingText');if(!c||!c.contains(r.commonAncestorContainer))return '';return sel.toString().replace(/\s+/g,' ').trim()}
-function openAnnotationComposer(wit,unit){const q=selectionQuote(),s=(wit==='reconstructed'?D.reconstructed:D.witnesses[wit])[unit];const tags=D.annotationTaxonomy?.tags||[];const body=$('#inspectorBody');body.innerHTML=`<div class="kicker">Research annotation</div><h3>${q?'Annotate selected passage':'Annotate this unit'}</h3><div class="annotation-quote">${q?esc(q):'<span class="muted">No text selected. The annotation will apply to the structural unit.</span>'}</div><div class="annotation-tag-grid">${tags.map(t=>`<label><input type="checkbox" value="${t.id}"><span>${esc(t.label)}</span><small>${esc(t.group)}</small></label>`).join('')}</div><label class="field-label">Research note<textarea id="annotationNote" rows="5" placeholder="Interpretation, hypothesis, question, or link to another source…"></textarea></label><div class="annotation-actions"><button id="saveAnnotation" class="btn btn-primary">Save locally</button><button id="cancelAnnotation" class="btn btn-quiet">Cancel</button></div><p class="muted tiny">Interpretive annotations are kept separate from documentary transcription and De Michelis's apparatus. Export them from the Research workspace when ready.</p>`;$('#saveAnnotation').onclick=()=>{const xs=loadResearchAnnotations(),selected=[...body.querySelectorAll('.annotation-tag-grid input:checked')].map(x=>x.value);xs.push({id:'ann-'+Date.now(),witness:wit,unit_index:unit,unit_label:s.label,type:s.type,quote:q,tags:selected,note:$('#annotationNote').value.trim(),loci:locusForQuote(wit,unit,q),created:new Date().toISOString(),status:'working'});saveResearchAnnotations(xs);body.innerHTML='<div class="annotation-saved"><b>Annotation saved locally.</b><span>Open Research to review or export it.</span></div>'};$('#cancelAnnotation').onclick=()=>{body.innerHTML='<p class="muted">Annotation cancelled.</p>'}}
-function exportAnnotationsJSON(){const blob=new Blob([JSON.stringify({version:'research-annotations-v1',annotations:loadResearchAnnotations()},null,2)],{type:'application/json'});downloadBlob(blob,'protocols-research-annotations.json')}
-function annotationsToTEI(){const xs=loadResearchAnnotations();const e=s=>esc(s);return `<?xml version="1.0" encoding="UTF-8"?>\n<TEI xmlns="http://www.tei-c.org/ns/1.0" xml:id="research-annotations-export"><teiHeader><fileDesc><titleStmt><title>Research annotations export</title></titleStmt><publicationStmt><p>Local researcher export</p></publicationStmt><sourceDesc><p>Created in Protocols Digital Edition 2.3</p></sourceDesc></fileDesc></teiHeader><text><body><standOff><spanGrp type="research-annotations">${xs.map(a=>`<span xml:id="${e(a.id)}" ana="${(a.tags||[]).map(t=>'#tag-'+e(t)).join(' ')}" corresp="${e(a.witness)}:${e(a.unit_index)} ${(a.loci||[]).map(l=>'canonical_loci.xml#'+e(l)).join(' ')}"><quote>${e(a.quote||'')}</quote><note>${e(a.note||'')}</note></span>`).join('')}</spanGrp></standOff></body></text></TEI>`}
-function downloadBlob(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-function exportAnnotationsTEI(){downloadBlob(new Blob([annotationsToTEI()],{type:'application/xml'}),'research_annotations_export.xml')}
+/* ------------------------------------------------------------ indexes */
+const tokPar=new Int32Array(S.length).fill(-1);
+P.forEach((p,i)=>{for(let g=p.g0;g<p.g1;g++)tokPar[g]=i;});
+const unitsOf={B2:[],B3:[],SH:[]};
+U.forEach((u,i)=>{if(u.type==='protocol')unitsOf[u.w].push(i);});
+const paraGroup=new Int32Array(P.length).fill(-1);
+D.G.forEach((g,gi)=>{g.forEach(arr=>arr.forEach(pi=>{paraGroup[pi]=gi;}));});
+const IKEYS=['B2N','B3N','SHI1','SHI2'];
+const introUnit={};U.forEach((u,i)=>{if(u.type==='intro')introUnit[u.key]=i;});
 
-// ---------- shared entity markup ----------
-const ENTITY_FORMS=[];
-Object.entries(D.entities).forEach(([typ,arr])=>arr.forEach(e=>(e.forms||[]).forEach(f=>ENTITY_FORMS.push({f,typ,id:e.id,label:e.label}))));
-ENTITY_FORMS.sort((a,b)=>b.f.length-a.f.length);
-function markupText(text,q='',entitiesOn=true){
-  if(!text)return '';
-  if(!entitiesOn){let h=esc(text);if(q&&q.length>1){const rq=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');h=h.replace(rq,m=>`<mark>${m}</mark>`)}return h.replace(/\n/g,'<br>')}
-  const hits=[];
-  for(const e of ENTITY_FORMS){const re=new RegExp(`(^|[^А-Яа-яЁёA-Za-z])(${e.f.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')})(?=$|[^А-Яа-яЁёA-Za-z])`,'gi');let m;while((m=re.exec(text))){const st=m.index+m[1].length,en=st+m[2].length;if(!hits.some(h=>!(en<=h.st||st>=h.en)))hits.push({st,en,e});if(re.lastIndex===m.index)re.lastIndex++}}
-  hits.sort((a,b)=>a.st-b.st);let out='',pos=0;
-  function plain(s){let h=esc(s);if(q&&q.length>1){const rq=new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');h=h.replace(rq,m=>`<mark>${m}</mark>`)}return h}
-  for(const h of hits){out+=plain(text.slice(pos,h.st));out+=`<a class="entity-mention ${h.e.typ}" href="#entities?entity=${encodeURIComponent(h.e.id)}" title="${esc(h.e.label)}">${esc(text.slice(h.st,h.en))}</a>`;pos=h.en}
-  out+=plain(text.slice(pos));return out.replace(/\n/g,'<br>')
+function getMap(x,y){const k=x+'|'+y;if(D.PM[k])return {m:D.PM[k],s:'a'};const k2=y+'|'+x;if(D.PM[k2])return {m:D.PM[k2],s:'b'};return null;}
+function getIMap(x,y){const k=x+'|'+y;if(D.IPM[k])return {m:D.IPM[k],s:'a'};const k2=y+'|'+x;if(D.IPM[k2])return {m:D.IPM[k2],s:'b'};return null;}
+function witOf(g){const pi=tokPar[g];return pi<0?null:P[pi].w;}
+function partner(g,x,y){
+  const mm=getMap(x,y); if(!mm)return [-1,'d'];
+  const side=mm.m[mm.s]; const i=g-side.g0;
+  if(i<0||i>=side.p.length)return [-1,'d'];
+  return [side.p[i],side.t[i]];
 }
-
-// ---------- historical source-note layer ----------
-function sourceNotesFor(wit,unit){return D.sourceNotes?.[wit]?.[String(unit)]||[]}
-function markupSourceNotes(html,wit,unit){const notes=sourceNotesFor(wit,unit);if(!notes.length)return html;let out=html;for(const n of notes){const marker=esc(n.marker);out=out.replace(marker,`<button class="source-note-marker" data-source-note="${esc(n.id)}" title="Open historical source note">${marker}</button>`)}return out}
-function sourceNoteById(id){for(const units of Object.values(D.sourceNotes||{}))for(const notes of Object.values(units||{})){const n=notes.find(x=>x.id===id);if(n)return n}return null}
-function provenanceForUnit(unit){return D.reconstructionProvenance?.find(x=>x.unit_index===unit)}
-function spanProvenanceForUnit(unit){return D.reconstructionSpanProvenance?.[String(unit)]||null}
-function markupWithProvenance(text,unit,q='',entitiesOn=true,offset=0){const p=spanProvenanceForUnit(unit);if(!p||!p.spans?.length)return markupText(text,q,entitiesOn);const lo=offset,hi=offset+text.length,sp=p.spans.filter(s=>s.end>lo&&s.start<hi).map(s=>({...s,start:Math.max(s.start,lo)-lo,end:Math.min(s.end,hi)-lo})).sort((a,b)=>a.start-b.start);let out='',pos=0;for(const s of sp){if(s.start>pos)out+=markupText(text.slice(pos,s.start),q,entitiesOn);const cls=s.status==='k-attested'?'prov-attested':s.status==='supplemented-not-in-k'?'prov-supplied':'prov-diff';const title=s.status==='k-attested'?'Agrees with provisional K':s.status==='supplemented-not-in-k'?'No corresponding K text in provisional alignment':'De Michelis reading differs from provisional K';out+=`<span class="prov-span ${cls}" title="${title}">${markupText(text.slice(s.start,s.end),q,entitiesOn)}</span>`;pos=s.end}if(pos<text.length)out+=markupText(text.slice(pos),q,entitiesOn);return out}
-
-// ---------- word alignment for synopsis ----------
-function wtokens(text){return (text||'').trim().split(/\s+/).filter(Boolean)}
-function tokenKey(t){return norm(t)}
-function alignWords(base,other){
-  const A=wtokens(base),B=wtokens(other),n=A.length,m=B.length;
-  if(!n&&!m)return {ops:[],A,B,matched:new Set()};
-  // For exceptionally long spans, fall back to set comparison to keep the UI responsive.
-  if(n*m>2200000){
-    const aset=new Set(A.map(tokenKey));const matched=new Set();const ops=[];
-    B.forEach((t,j)=>{if(aset.has(tokenKey(t)))ops.push({t:'eq',b:j,text:t});else ops.push({t:'ins',b:j,text:t})});
-    A.forEach((t,i)=>{if(B.some(x=>tokenKey(x)===tokenKey(t)))matched.add(i)});
-    return {ops,A,B,matched,fallback:true};
+const RANK={e:0,k:1,o:2,s:3,m:3,v:3,l:4,r:5,d:5,i:5};
+const TYPES=['k','o','s','l','r','d','i','m','v','p'];
+function tok(g){return state.norm&&(F[g]&ISW)?N[g]:S[g];}
+/* status of token g (in witness w) against base, considering the visible witnesses */
+function status(g,w,base,vis){
+  const word=F[g]&ISW;
+  if(!word){
+    let t='.';
+    if(w!==base){const r=partner(g,w,base)[1]; t=r;}
+    else {for(const o of vis){if(o===base)continue;const r=partner(g,base,o)[1];if(r==='p')t='p';}}
+    return (t==='p'&&state.punct)?'p':'.';
   }
-  const rows=Array.from({length:n+1},()=>new Uint16Array(m+1));
-  for(let i=1;i<=n;i++)for(let j=1;j<=m;j++)rows[i][j]=tokenKey(A[i-1])===tokenKey(B[j-1])?rows[i-1][j-1]+1:Math.max(rows[i-1][j],rows[i][j-1]);
-  let i=n,j=m,ops=[],matched=new Set();
-  while(i>0||j>0){
-    if(i>0&&j>0&&tokenKey(A[i-1])===tokenKey(B[j-1])){ops.push({t:'eq',a:i-1,b:j-1,text:B[j-1]});matched.add(i-1);i--;j--}
-    else if(j>0&&(i===0||rows[i][j-1]>=rows[i-1][j])){ops.push({t:'ins',b:j-1,text:B[j-1]});j--}
-    else{ops.push({t:'del',a:i-1,text:A[i-1]});i--}
+  let code='e';
+  if(w!==base){code=partner(g,w,base)[1];}
+  else{let min=99;for(const o of vis){if(o===base)continue;const c=partner(g,base,o)[1];if(RANK[c]<min){min=RANK[c];code=c;}}if(min===99)code='e';}   // base column: highlighted only if it differs from ALL other visible witnesses
+  if(!state.caseDiff&&(code==='k'||code==='o'))code='e';
+  return code;
+}
+/* ------------------------------------------------------------ rendering of tokens */
+let NOTEIDX=new Map();
+function tokHTML(g,cls,attrs){
+  let c='w'+(cls?' '+cls:'');
+  const f=F[g];
+  if(state.it&&(f&IT))c+=' it';
+  if(f&CO)c+=' co';
+  const nk=NOTEIDX.get(g); if(nk){if(nk.has('note'))c+=' hasnote'; if(nk.has('ocr'))c+=' hasocr';}
+  let h=((f&SPB)&&g>0?' ':'')+'<span class="'+c+'" data-g="'+g+'"'+(attrs||'')+'>'+esc(tok(g))+'</span>';
+  if(state.nt&&NT[g]){NT[g].forEach(id=>{h+='<sup class="nm" data-n="'+id+'">*</sup>';});}
+  return h;
+}
+function paraHTML(pi,opt){
+  opt=opt||{}; const p=P[pi]; let h='';
+  for(let g=p.g0;g<p.g1;g++){
+    let cls='',attrs='';
+    if(opt.status){const st=opt.status(g);if(st&&st!=='e'&&st!=='.'&&st!=='x'){cls=(st==='p'?'pn':'df');attrs=' data-t="'+st+'"';}}
+    if(opt.hit&&opt.hit.has(g))cls+=' hit'; else if(opt.hit2&&opt.hit2.has(g))cls+=' hit2';
+    h+=tokHTML(g,cls,attrs);
   }
-  return {ops:ops.reverse(),A,B,matched}
+  const meta=opt.nometa?'':'<div class="pmeta"><span title="'+esc(p.id)+'">¶'+pnum(pi)+'</span><span>'+T('pg_ref')+' '+p.pg+(p.pe!==p.pg?'–'+p.pe:'')+'</span>'+(p.c?'<span class="cf '+esc(p.c)+'" title="'+esc(T('conf')+': '+T('conf_'+p.c))+'"></span>':'')+'</div>';
+  return '<div class="para" data-p="'+pi+'">'+meta+'<p style="margin:0">'+h+'</p></div>';
 }
-function renderDiffOps(al){
-  let out='',i=0;const ops=al.ops;
-  while(i<ops.length){
-    if(ops[i].t==='eq'){out+=` ${esc(ops[i].text)}`;i++;continue}
-    const group=[];while(i<ops.length&&ops[i].t!=='eq'){group.push(ops[i]);i++}
-    const ins=group.filter(x=>x.t==='ins'),del=group.filter(x=>x.t==='del');
-    if(ins.length&&del.length){out+=` <span class="diff-sub" title="Replaces: ${esc(del.map(x=>x.text).join(' '))}">${ins.map(x=>esc(x.text)).join(' ')}</span>`}
-    else if(ins.length){out+=` <span class="diff-add">${ins.map(x=>esc(x.text)).join(' ')}</span>`}
-    else if(del.length){out+=` <span class="diff-gap" title="Absent here: ${esc(del.map(x=>x.text).join(' '))}">−${del.length}</span>`}
-  }
-  return out.trim();
+/* ------------------------------------------------------------ groups ordered for a base witness */
+const _gcache={};
+function groupsForBase(base){
+  if(_gcache[base])return _gcache[base];
+  const bi=WIT.indexOf(base); const keys=[],units=[]; let prevKey=-1,prevUnit=null;
+  D.G.forEach((g,gi)=>{
+    const b=g[bi];
+    if(b.length){prevKey=b[0];prevUnit=P[b[0]].u;keys.push(prevKey);units.push(prevUnit);}
+    else{keys.push(prevKey+0.5);units.push(prevUnit);}
+  });
+  let order=D.G.map((_,gi)=>gi);
+  order.sort((a,b)=>keys[a]-keys[b]||a-b);
+  const firstU=unitsOf[base][0];
+  const res=order.map(gi=>({gi,unit:units[gi]===null?firstU:units[gi]}));
+  _gcache[base]=res; return res;
 }
-function renderReference(base,alignments){
-  const A=wtokens(base),counts=new Array(A.length).fill(0);
-  alignments.forEach(al=>{for(let i=0;i<A.length;i++)if(!al.matched.has(i))counts[i]++});
-  return A.map((t,i)=>counts[i]?`<span class="diff-base" style="--d:${counts[i]/Math.max(1,alignments.length)}" title="Differs in ${counts[i]} visible witness${counts[i]===1?'':'es'}">${esc(t)}</span>`:esc(t)).join(' ')
+function pnum(pi){const u=U[P[pi].u];return pi-u.p0+1;}
+function unitLabel(ui,short){
+  const u=U[ui];
+  if(u.w==='B2'){return T('protocol')+' '+u.canon;}
+  if(u.w==='B3'){return (short?'':T('protocol')+' ')+'\u2066№'+u.seq+(u.canon?' (B2: '+u.canon+')':'')+'\u2069';}
+  return T('protocol')+' '+u.label.replace(/\.$/,'');
 }
+function unitPages(u){return T('pg_ref')+' '+u.pg+(u.pe!==u.pg?'–'+u.pe:'');}
 
-// ---------- live transmission map ----------
-const MAP_NODES={W:[420,42,true],K:[95,145,false],R:[742,145,false],Z:[420,140,true],X:[270,245,true],Y:[560,245,true],A1:[160,345,false],B:[355,345,false],A2:[500,345,false],N:[650,345,false],I:[770,345,false]};
-const MAP_EDGES=[['W','K','descent'],['W','R','descent'],['W','Z','descent'],['Z','X','descent'],['Z','Y','descent'],['X','A1','descent'],['X','B','descent'],['Y','A2','descent'],['Y','N','descent'],['N','I','descent'],['B','Y','contamination']];
-function branchDesc(id){return {W:['K','A1','B','A2','N'],Z:['A1','B','A2','N'],X:['A1','B'],Y:['A2','N'],R:[],I:[]}[id]||([id].filter(x=>WITS.includes(x)))}
-function liveMap(compact=false){
-  const edges=MAP_EDGES.map(([a,b,k])=>{const A=MAP_NODES[a],B=MAP_NODES[b];return `<line class="tm-edge ${k}" x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" data-from="${a}" data-to="${b}"/>`}).join('');
-  const nodes=Object.entries(MAP_NODES).map(([id,v])=>{const ext=WITS.includes(id),col=ext?styleFor(id).color:'#69747b';return `<g class="tm-node ${v[2]?'hyp':''} ${ext?'extant':''}" data-node="${id}" tabindex="0" style="--node:${col}"><circle cx="${v[0]}" cy="${v[1]}" r="25"/><text x="${v[0]}" y="${v[1]}">${id}</text></g>`}).join('');
-  return `<div class="transmission ${compact?'compact':''}"><svg viewBox="0 0 850 395" role="img" aria-label="Interactive transmission map">${edges}${nodes}</svg><div class="tm-inspector" id="tmInspector"><div class="kicker">Transmission map</div><b>Select a node</b><p>Hover to trace relationships. Select a surviving witness to read it; select a hypothetical stage to compare its descendants.</p></div></div>`
+/* ------------------------------------------------------------ routing */
+let route={view:'read',params:{}};
+function parseHash(){
+  const h=location.hash.replace(/^#\/?/,''); const [v,q]=h.split('?'); const params={};
+  if(q)q.split('&').forEach(kv=>{const [k,val]=kv.split('=');if(k)params[decodeURIComponent(k)]=decodeURIComponent(val||'');});
+  return {view:v||'home',params};
 }
-function setupMap(){
-  $$('.tm-node').forEach(g=>{const id=g.dataset.node;const activate=()=>{if(WITS.includes(id))go('edition',{wit:id,unit:1});else{const cols=branchDesc(id);if(cols.length)go('synopsis',{basis:cols[0],unit:1,cols:cols.join(',')})}};g.onclick=activate;g.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')activate()};g.onmouseenter=()=>{
-    $$('.tm-edge').forEach(e=>e.classList.toggle('hot',e.dataset.from===id||e.dataset.to===id));$$('.tm-node').forEach(n=>n.classList.toggle('dim',n.dataset.node!==id&&!MAP_EDGES.some(e=>(e[0]===id&&e[1]===n.dataset.node)||(e[1]===id&&e[0]===n.dataset.node))));
-    const descendants=branchDesc(id);const meta=D.project.witnesses.find(x=>x.id===id);$('#tmInspector').innerHTML=meta?`<div class="kicker">${meta.redaction}</div><b>${id} · ${meta.date}</b><p>${esc(meta.description)}</p><span class="inline-action">Open witness →</span>`:`<div class="kicker">Hypothetical stage</div><b>${id}</b><p>${descendants.length?`Surviving descendants represented here: ${descendants.join(', ')}.`:'No continuous surviving witness in this edition.'}</p>${descendants.length?'<span class="inline-action">Compare descendants →</span>':''}`;
-  };g.onmouseleave=()=>{$$('.tm-edge').forEach(e=>e.classList.remove('hot'));$$('.tm-node').forEach(n=>n.classList.remove('dim'))}})
+function go(view,params,replace){
+  const q=Object.entries(params||{}).filter(([k,v])=>v!==undefined&&v!==''&&v!==null).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');
+  const h='#/'+view+(q?'?'+q:'');
+  if(replace)history.replaceState(null,'',h); else location.hash=h;
+  if(replace)render();
 }
-
-// ---------- structural ribbons and variance landscape ----------
-function structuralRibbon(){
-  const rows=Object.entries(D.project.segmentation).map(([k,a])=>`<div class="sr-row"><div class="sr-label">${esc(k)}</div><div class="sr-track">${a.map((x,i)=>`<button class="sr-seg" style="left:${x.left}%;width:${x.width}%" data-basis="${k}" data-i="${i}" title="${k} · Protocol ${x.label}"><span>${x.label}</span></button>`).join('')}</div></div>`).join('');
-  return `<div class="structural-ribbon">${rows}</div>`
-}
-function setupRibbon(){$$('.sr-seg').forEach(b=>b.onclick=()=>{let basis=b.dataset.basis.startsWith('A1')?'A1':b.dataset.basis.startsWith('A2')?'A2':b.dataset.basis;go('synopsis',{basis,unit:+b.dataset.i+1,cols:'K,A1,A2,N,B'})})}
-function varianceLandscape(){const max=Math.max(...D.varianceLandscape.map(x=>x.mean),.01);return `<div class="variance-strip">${D.varianceLandscape.map(x=>`<button class="var-cell" style="--v:${x.mean/max}" data-unit="${x.unit_index}" title="Protocol ${x.label}: mean normalized variation ${(x.mean*100).toFixed(1)}%"><span>${x.label}</span><i></i></button>`).join('')}</div>`}
-function setupVariance(){$$('.var-cell').forEach(b=>b.onclick=()=>go('synopsis',{basis:'reconstructed',unit:b.dataset.unit,cols:'K,A1,A2,N,B'}))}
-
-
-// ---------- entity atlas: witness profiles + named-entity types ----------
-function entityAtlas(compact=false){
-  const rows=D.nerIndex.matrix.slice().sort((a,b)=>{
-    const ta=Object.values(a.counts||{}).reduce((x,y)=>x+y,0),tb=Object.values(b.counts||{}).reduce((x,y)=>x+y,0);return tb-ta
-  }).slice(0,compact?22:36);
-  const order=['K','A1','B','A2','N'], x0=100, step=175, width=900, height=compact?360:500;
-  const yBand={persons:compact?150:190,places:compact?215:285,organizations:compact?280:380,works:compact?330:455};
-  const totals=rows.map(r=>Object.values(r.counts||{}).reduce((a,b)=>a+b,0)), max=Math.max(...totals,1);
-  const typeIndex={persons:0,places:1,organizations:2,works:3};
-  const nodeHtml=rows.map((r,ri)=>{
-    const counts=order.map(w=>r.counts?.[w]||0),sum=counts.reduce((a,b)=>a+b,0)||1;
-    let wx=counts.reduce((a,n,i)=>a+n*i,0)/sum;
-    const jitter=((ri*37)%17-8)*2.2;
-    const x=x0+wx*step+jitter, y=(yBand[r.type]||250)+(((ri*23)%13)-6)*(compact?2.6:4);
-    const total=totals[ri], rad=(compact?5:6)+(compact?7:11)*Math.sqrt(total/max);
-    const showLabel=!compact&&(total>=10||r.spread>=5);const side=ri%2?1:-1, lx=x+side*(rad+5), ly=y+(((ri%3)-1)*8)+3;return `<g class="atlas-entity ${r.type}" data-entity="${r.id}" onclick="go('entities',{entity:'${r.id}'})" tabindex="0"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${rad.toFixed(1)}"/><title>${esc(r.label)} · ${total} mentions · spread ${r.spread}</title>${showLabel?`<text class="atlas-label ${side<0?'left':'right'}" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}">${esc(r.label.length>24?r.label.slice(0,22)+'…':r.label)}</text>`:''}</g>`
-  }).join('');
-  const guides=order.map((w,i)=>{const x=x0+i*step;return `<g class="atlas-witness" ${cssVar(w)} onclick="go('edition',{wit:'${w}',unit:1})" tabindex="0"><line x1="${x}" y1="52" x2="${x}" y2="${height-24}"/><circle cx="${x}" cy="42" r="13"/><text x="${x}" y="46">${w}</text></g>`}).join('');
-  const bands=compact?'':Object.entries(yBand).map(([t,y])=>`<text class="atlas-band-label" x="10" y="${y+4}">${TYPE_LABEL[t]||t}</text>`).join('');
-  return `<div class="entity-atlas-wrap"><svg class="entity-atlas ${compact?'compact':''}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Entity atlas by witness profile and entity type">${guides}${bands}${nodeHtml}</svg><div class="atlas-legend"><span><i class="type-dot persons"></i>people</span><span><i class="type-dot places"></i>places</span><span><i class="type-dot organizations"></i>organizations</span><span><i class="type-dot works"></i>works</span><small>Horizontal position = weighted witness profile; node size = total mentions. Select any entity to open its index.</small></div></div>`
-}
-
-// ---------- HOME ----------
-function witnessCards(){return D.project.witnesses.map(w=>`<article class="wcard" ${cssVar(w.id)}><div class="wcard-rule"></div><div class="wcard-top"><div>${witnessPill(w.id,w.id)}<h3>${w.date}</h3></div><span class="parts">${w.parts} parts</span></div><div class="meta-line">${esc(w.redaction)} <span class="provisional-tag">provisional</span></div><p>${esc(w.description)}</p><div class="card-actions">${routeLink('edition',{wit:w.id,unit:1},'Read','btn btn-small')}${routeLink('synopsis',{basis:w.id,unit:1,cols:'K,A1,A2,N,B'},'Compare','link-arrow')}</div></article>`).join('')}
-function home(){setTimeout(()=>{setupMap();setupRibbon();setupVariance()},0);return `
-<div class="internal-notice"><b>Experimental research version</b><span>Internal use only · De Michelis-based provisional research architecture. Documentary witness transcriptions will replace the present derived witness texts.</span></div>
-<section class="hero-v7">
-  <div class="hero-copy"><div class="kicker">Digital critical edition · multi-witness research environment</div><h1>${esc(D.project.title.replace(' — Digital Critical Reconstruction',''))}</h1><p class="hero-sub">Version 2 is the first implementation of the target research architecture. De Michelis supplies the temporary reference text and apparatus; the five continuous witness texts are explicitly provisional and designed to be replaced by documentary transcriptions later.</p>
-  <div class="hero-actions">${routeLink('edition',{wit:'reconstructed',unit:1},'Read the edition','btn btn-primary')}${routeLink('synopsis',{basis:'K',unit:1,cols:'K,A1,A2,N,B'},'Open comparative view','btn btn-quiet')}${routeLink('distant',{},'Distant reading','btn btn-quiet')}</div>
-  <div class="metric-row"><div><b>${D.project.counts.apparatus_notes.toLocaleString()}</b><span>apparatus loci</span></div><div><b>${D.nerMeta.occurrences.toLocaleString()}</b><span>NER mentions</span></div><div><b>22 / 27 / 24</b><span>competing organizations</span></div></div></div>
-  <div class="hero-map card"><div class="map-model-label">Transmission model: De Michelis · working hypothesis</div>${liveMap(true)}</div>
-</section>
-<section class="home-section"><div class="section-heading"><div><div class="kicker">Navigate by variation</div><h2>A landscape of textual change</h2></div><p>Each cell is one protocol in the reconstructed 22-part sequence. Darkness reflects average difference across K, A1, A2, N, and B; select a cell to compare that locus.</p></div>${varianceLandscape()}</section>
-<section class="home-grid-v7"><div class="card"><div class="kicker">Competing structures</div><h2>One continuum, three organizations</h2><p class="muted">The same textual continuum is partitioned differently. These boundaries are live and remain visible inside the reader and synopsis.</p>${structuralRibbon()}</div><div class="card route-card"><div class="kicker">Three ways in</div><div class="route-list">${routeLink('edition',{wit:'K',unit:1},'<b>Close reading</b><span>Read one witness with protocol anatomy, apparatus, entities, and cross-witness boundaries.</span>')}${routeLink('synopsis',{basis:'A1',unit:1,cols:'K,A1,A2,N,B'},'<b>Comparison</b><span>Choose, remove, and reorder witnesses; change the organizing structure without flattening it.</span>')}${routeLink('distant',{},'<b>Distant reading</b><span>Move through entity geography, co-occurrence networks, concept profiles, and witness differences.</span>')}</div></div></section>
-<section class="home-section"><div class="section-heading"><div><div class="kicker">Distant reading · entity atlas</div><h2>Where named entities cluster across the witnesses</h2></div><p>This map places entities by their weighted witness profile and entity type. Node size reflects total mentions. Every node leads back to its indexed occurrences.</p></div><div class="card home-atlas">${entityAtlas(true)}<div class="card-actions atlas-actions">${routeLink('distant',{view:'atlas'},'Open full entity atlas →','link-arrow')}${routeLink('entities',{},'Browse the entity index','link-arrow')}</div></div></section>
-<section class="home-section"><div class="section-heading"><div><div class="kicker">Surviving witnesses</div><h2>Witnesses are persistent identities</h2></div><p>Each witness keeps the same color throughout the site, but color is always paired with a label.</p></div><div class="wgrid-v7">${witnessCards()}</div></section>`}
-
-// ---------- EDITION / CLOSE READING ----------
-function anatomyBar(wit,unit){const a=D.anatomy?.[wit]?.[unit];if(!a||!a.blocks?.length)return '';const total=a.blocks.reduce((s,b)=>s+Math.max(1,b.word_count),0),mx=Math.max(1,...a.blocks.map(b=>b.variant_count));return `<div class="anatomy-bar" aria-label="Internal protocol map">${a.blocks.map(b=>`<button data-block="${b.index}" style="flex:${Math.max(1,b.word_count)};--heat:${b.variant_count/mx}" title="${esc(b.label)} · ${b.word_count} words · ${b.variant_count} variant operations"><span>${esc(b.label)}</span></button>`).join('')}</div>`}
-function renderProtocolBlocks(wit,unit,text,q='',entitiesOn=true){const a=D.anatomy?.[wit]?.[unit];const sn=sourceNotesFor(wit,unit);const renderChunk=(chunk,off)=>wit==='reconstructed'?markupWithProvenance(chunk,unit,q,entitiesOn,off):markupText(chunk,q,entitiesOn);if(sn.length||!a||!a.blocks?.length)return markupSourceNotes(renderChunk(text,0),wit,unit);return a.blocks.map(b=>{const chunk=text.slice(b.start,b.end);const top=b.concepts.map(c=>conceptById(c.id)?.label).filter(Boolean).slice(0,2);return `<section class="protocol-block" id="block-${b.index}" data-block="${b.index}"><div class="block-margin"><span class="block-code">${esc(b.label)}</span><span class="block-var" title="${b.variant_count} witness operations">${b.variant_count}</span></div><div class="block-body">${top.length?`<div class="block-tags">${top.map(x=>`<span>${esc(x)}</span>`).join('')}</div>`:''}<div>${markupSourceNotes(renderChunk(chunk,b.start),wit,unit)}</div></div></section>`}).join('')}
-function edition(){setTimeout(setupEdition,0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Close reading</div><h1>Edition ${helpButton('edition')}</h1></div><div class="page-actions"><a class="btn btn-quiet" href="${D.teiDownloads.package}" download>TEI package ↓</a></div></div><div id="readerControls" class="reader-controls card"></div><div class="reader-layout"><aside class="reader-nav card"><div class="side-title">Structure</div><div id="unitList"></div></aside><main class="reading-card card"><div id="readingHeader"></div><div id="readingText" class="reading-text"></div></main><aside class="reader-inspector card"><div class="inspector-tabs"><button data-tab="anatomy" class="active" title="See Help: Protocol anatomy">Anatomy</button><button data-tab="provenance" title="See Help: K provenance">K provenance</button><button data-tab="source-notes" title="See Help: Historical source notes">Source notes</button><button data-tab="apparatus" title="See Help: De Michelis apparatus">Apparatus</button><button data-tab="entities" title="See Help: Named entities">Entities</button><button data-tab="annotations" title="See Help: Research annotations">Research</button></div><div id="inspectorBody"></div></aside></div></div>`}
-function setupEdition(){
- const R=parseRoute();let wit=R.p.get('wit')||'reconstructed';if(!ALL.includes(wit))wit='reconstructed';let unit=+(R.p.get('unit')||1);let entitiesOn=R.p.get('entities')!=='0';let inspect='anatomy';
- const control=$('#readerControls');
- function segs(){return wit==='reconstructed'?D.reconstructed:D.witnesses[wit]}
- function normalizeUnit(){const ss=segs();if(unit<0||unit>=ss.length)unit=ss.findIndex(s=>s.type==='protocol');if(unit<0)unit=0}
- function sync(){history.replaceState(null,'',`#edition?wit=${wit}&unit=${unit}&entities=${entitiesOn?1:0}`)}
- function drawControls(){control.innerHTML=`<div class="control-group witness-switch"><span class="control-label">Text</span>${ALL.map(w=>`<button class="witness-btn ${w===wit?'active':''}" data-w="${w}" ${cssVar(w)}><i></i>${esc(styleFor(w).short)}</button>`).join('')}</div><div class="control-divider"></div><div class="control-group"><button id="prevUnit" class="icon-btn" title="Previous unit">←</button><select id="unitSelect">${segs().map((s,i)=>`<option value="${i}" ${i===unit?'selected':''}>${esc(romanLabel(s))}</option>`).join('')}</select><button id="nextUnit" class="icon-btn" title="Next unit">→</button></div><div class="control-spacer"></div><label class="toggle"><input id="entityToggle" type="checkbox" ${entitiesOn?'checked':''}><span></span> Entities</label><button id="annotateSelection" class="btn btn-small btn-research">Annotate selection</button><button id="compareUnit" class="btn btn-small">Compare this locus</button><a class="btn btn-small btn-quiet" href="${wit==='reconstructed'?D.teiDownloads.edition:D.teiDownloads[wit]}" download>TEI ↓</a>`;
-  $$('.witness-btn').forEach(b=>b.onclick=()=>{wit=b.dataset.w;unit=Math.min(unit,segs().length-1);normalizeUnit();sync();drawAll()});$('#unitSelect').onchange=e=>{unit=+e.target.value;sync();drawAll()};$('#prevUnit').onclick=()=>{unit=Math.max(0,unit-1);sync();drawAll()};$('#nextUnit').onclick=()=>{unit=Math.min(segs().length-1,unit+1);sync();drawAll()};$('#entityToggle').onchange=e=>{entitiesOn=e.target.checked;sync();drawReader()};$('#annotateSelection').onclick=()=>{inspect='annotations';$$('.inspector-tabs button').forEach(x=>x.classList.toggle('active',x.dataset.tab==='annotations'));openAnnotationComposer(wit,unit)};$('#compareUnit').onclick=()=>go('synopsis',{basis:wit,unit,cols:'K,A1,A2,N,B'});
- }
- function drawNav(){const ss=segs();$('#unitList').innerHTML=ss.map((s,i)=>{const a=D.anatomy?.[wit]?.[i];return `<button class="unit-nav ${i===unit?'active':''}" data-i="${i}" ${cssVar(wit)}><span>${esc(romanLabel(s))}</span>${a?`<small>${a.blocks.length} blocks · ${a.variant_count} variants</small>`:''}</button>`}).join('');$$('.unit-nav').forEach(b=>b.onclick=()=>{unit=+b.dataset.i;sync();drawAll()})}
- function drawReader(){const s=segs()[unit],a=D.anatomy?.[wit]?.[unit],pv=wit==='reconstructed'?provenanceForUnit(unit):null,sn=sourceNotesFor(wit,unit);const status=wit==='reconstructed'?`<span class="status-chip reconstruction">De Michelis reconstruction</span>${pv?.major_k_omission_ranges?.length?`<span class="status-chip supplement">major K supplementation recorded</span>`:''}`:`<span class="status-chip provisional">provisional · derived from De Michelis apparatus</span>`;$('#readingHeader').innerHTML=`<div class="reading-meta"><div>${witnessPill(wit)}<div class="reading-kicker">${esc(romanLabel(s))}</div><div class="reading-status">${status}</div></div><div class="reading-stats">${a?`<span>${a.word_count} words</span><span>${a.blocks.length} internal blocks</span><span>${a.variant_count} witness operations</span>`:''}${sn.length?`<span>${sn.length} historical source notes</span>`:''}</div></div>${anatomyBar(wit,unit)}`;$('#readingText').innerHTML=renderProtocolBlocks(wit,unit,s.text,R.p.get('q')||'',entitiesOn);$$('.source-note-marker').forEach(b=>b.onclick=e=>{e.stopPropagation();inspect='source-notes';$$('.inspector-tabs button').forEach(x=>x.classList.toggle('active',x.dataset.tab==='source-notes'));drawSourceNote(b.dataset.sourceNote)});$$('.anatomy-bar button').forEach(b=>b.onclick=()=>{$(`#block-${b.dataset.block}`)?.scrollIntoView({behavior:'smooth',block:'center'});showBlock(+b.dataset.block)});$$('.protocol-block').forEach(b=>b.onclick=e=>{if(e.target.closest('a,button'))return;showBlock(+b.dataset.block)})}
- function showBlock(ix){inspect='anatomy';$$('.inspector-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab==='anatomy'));drawInspector(ix)}
- function drawSourceNote(id){const n=sourceNoteById(id),body=$('#inspectorBody');if(!n){body.innerHTML='<p class="muted">Source note not found.</p>';return}body.innerHTML=`<div class="kicker">Historical source note</div><h3>${esc(n.marker)} · ${esc(n.unit_label)}</h3><p class="source-note-text">${markupText(n.text,'',true)}</p><div class="provenance-box"><b>Status</b><span>Part of the historical textual note layer, extracted from the De Michelis-based text view. It will be verified against documentary witnesses in the next research stage.</span></div>`}
- function drawInspector(selectedBlock=0){const s=segs()[unit],a=D.anatomy?.[wit]?.[unit];const body=$('#inspectorBody');if(inspect==='anatomy'){
-    if(!a){body.innerHTML='<p class="muted">No structural map for this unit.</p>';return}const b=a.blocks[clamp(selectedBlock,0,a.blocks.length-1)];const ent=b.entity_ids.map(id=>entityById(id)).filter(Boolean);body.innerHTML=`<div class="inspector-section"><div class="kicker">Protocol anatomy</div><h3>${esc(romanLabel(s))}</h3><p class="muted">Blocks are delimited by De Michelis’s Joly-source loci where available; otherwise by neutral sentence groups. This is a textual map, not a semantic paraphrase.</p></div><div class="block-detail"><span class="big-code">${esc(b.label)}</span><div><b>${b.word_count} words</b><p>${esc(b.incipit)}…</p></div></div><div class="mini-metrics"><span><b>${b.variant_count}</b> witness operations</span><span><b>${b.entity_ids.length}</b> indexed entities</span></div>${b.concepts.length?`<div class="inspector-section"><div class="side-title">Dominant indexed concepts</div><div class="chips">${b.concepts.map(c=>`<button class="chip" data-concept="${c.id}">${esc(conceptById(c.id)?.label||c.id)} <small>${c.count}</small></button>`).join('')}</div></div>`:''}${ent.length?`<div class="inspector-section"><div class="side-title">Entities in this block</div><div class="chips">${ent.map(x=>routeLink('entities',{entity:x.e.id},esc(x.e.label),'chip')).join('')}</div></div>`:''}<div class="inspector-section"><div class="side-title">Other witness boundaries inside this unit</div>${a.boundaries.length?`<div class="boundary-list">${a.boundaries.map(x=>`<button onclick="go('synopsis',{basis:'${x.witness}',unit:0,cols:'K,A1,A2,N,B'})">${witnessPill(x.witness,x.witness)} <span>Protocol ${esc(x.label)} begins at ${(x.position*100).toFixed(0)}%</span></button>`).join('')}</div>`:'<p class="muted">No other encoded witness boundary falls inside this unit.</p>'}</div>`;
-  }else if(inspect==='provenance'){
-    if(wit!=='reconstructed'){body.innerHTML='<p class="muted">Span provenance is currently defined for the De Michelis reconstruction relative to the provisional K text.</p>';return}const p=spanProvenanceForUnit(unit);if(!p){body.innerHTML='<p class="muted">No provenance layer for this unit.</p>';return}body.innerHTML=`<div class="kicker">Provisional K provenance</div><h3>Where De Michelis agrees with, supplements, or differs from K</h3><div class="prov-legend"><span class="prov-attested">K-attested ${p.percent['k-attested']||0}%</span><span class="prov-supplied">not in K ${p.percent['supplemented-not-in-k']||0}%</span><span class="prov-diff">different from K ${p.percent['differs-from-k']||0}%</span></div><p class="muted">This is a token alignment against the temporary K reconstruction derived from De Michelis’s apparatus, not a collation of the Znamja scan. It is intended to show provenance locally until the documentary witness is ingested.</p>`;
-  }else if(inspect==='source-notes'){
-    const notes=sourceNotesFor(wit,unit);body.innerHTML=`<div class="kicker">Historical source notes</div><h3>${notes.length} source note${notes.length===1?'':'s'} in this unit</h3>${notes.length?notes.map(n=>`<button class="source-note-card" data-sn="${esc(n.id)}"><b>${esc(n.marker)}</b><span>${esc(n.text.slice(0,160))}${n.text.length>160?'…':''}</span></button>`).join(''):'<p class="muted">No extracted asterisk source notes in this unit.</p>'}`;$$('[data-sn]').forEach(b=>b.onclick=()=>drawSourceNote(b.dataset.sn));
-  }else if(inspect==='apparatus'){
-    const st=s.start_note||0;const next=segs()[unit+1]?.start_note||99999;const notes=D.apparatus.filter(o=>o.note>=st&&o.note<next&&(wit==='reconstructed'||o.witness===wit));body.innerHTML=`<div class="kicker">Critical apparatus</div><h3>${notes.length} operations in this unit</h3><div class="apparatus-list">${notes.slice(0,250).map(o=>`<article><b>${o.witness} · ${o.action}</b><span>note ${o.note}</span><p>${esc(o.lemma_candidate||'∅')} <i>→</i> ${esc(o.reading_candidate||'∅')}</p></article>`).join('')||'<p class="muted">No operations recorded here.</p>'}</div>`;
-  }else{
-    const os=D.nerIndex.occurrences.filter(o=>o.witness===wit&&o.unit_index===unit);const by=CounterJS(os.map(o=>o.entity));body.innerHTML=`<div class="kicker">Named entities</div><h3>${os.length} mentions</h3><div class="entity-mini-list">${Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([id,n])=>{const x=entityById(id);return x?routeLink('entities',{entity:id},`<span>${esc(x.e.label)}</span><b>${n}</b>`,'entity-mini'):''}).join('')||'<p class="muted">No named entities indexed in this unit.</p>'}</div>`
-  }}
- function drawAll(){normalizeUnit();drawControls();drawNav();drawReader();drawInspector(0);$$('.inspector-tabs button').forEach(b=>b.onclick=()=>{inspect=b.dataset.tab;$$('.inspector-tabs button').forEach(x=>x.classList.toggle('active',x===b));drawInspector(0)})}
- drawAll();
-}
-function CounterJS(arr){const o={};arr.forEach(x=>o[x]=(o[x]||0)+1);return o}
-
-// ---------- SYNOPSIS ----------
-function synopsis(){setTimeout(setupSynopsis,0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Comparative reading</div><h1>Synopsis ${helpButton('synopsis')}</h1><p>Choose the organizing structure independently from the witnesses you display. Drag witness chips to reorder; the first visible witness is the textual reference for highlighting.</p></div></div><div id="synControls" class="syn-controls-v7 card"></div><div id="synSummary" class="syn-summary"></div><div id="syn" class="synopsis-v7"></div></div>`}
-function setupSynopsis(){
- const R=parseRoute();let basis=R.p.get('basis')||'K';if(!D.synopsisByBasis[basis])basis='K';let unit=+(R.p.get('unit')||1);let cols=(R.p.get('cols')||'K,A1,A2,N,B').split(',').filter(x=>WITS.includes(x));if(cols.length<2)cols=['K','A1'];let diff=true;
- const controls=$('#synControls');
- function sync(){history.replaceState(null,'',`#synopsis?basis=${basis}&unit=${unit}&cols=${cols.join(',')}`)}
- function rows(){return D.synopsisByBasis[basis]}
- function drawControls(){const hidden=WITS.filter(x=>!cols.includes(x));controls.innerHTML=`<div class="syn-line"><label><span class="control-label">Organize by</span><select id="basisSel">${ALL.map(w=>`<option value="${w}" ${w===basis?'selected':''}>${esc(witnessLabel(w))}</option>`).join('')}</select></label><label><span class="control-label">Unit</span><select id="synUnit">${rows().map((u,i)=>`<option value="${i}" ${i===unit?'selected':''}>${esc(romanLabel(u))}</option>`).join('')}</select></label><div class="control-spacer"></div><label class="toggle"><input id="diffToggle" type="checkbox" ${diff?'checked':''}><span></span> Highlight variants</label></div><div class="witness-tray"><div><span class="control-label">Visible witnesses · drag to reorder</span><div id="activeWits" class="active-wits">${cols.map(w=>`<button draggable="true" class="drag-wit" data-w="${w}" ${cssVar(w)}><i></i><b>⋮⋮</b>${w}<span data-remove="${w}">×</span></button>`).join('')}</div></div><div><span class="control-label">Add witness</span><div class="add-wits">${hidden.map(w=>`<button data-add="${w}" ${cssVar(w)}><i></i>+ ${w}</button>`).join('')||'<span class="muted">All witnesses shown</span>'}</div></div></div><div class="diff-legend"><span><i class="legend-sub"></i> substitution</span><span><i class="legend-add"></i> addition</span><span><i class="legend-gap"></i> omission</span><span><i class="legend-struct"></i> structural boundary</span></div>`;
-   $('#basisSel').onchange=e=>{basis=e.target.value;unit=0;sync();drawAll()};$('#synUnit').onchange=e=>{unit=+e.target.value;sync();drawAll()};$('#diffToggle').onchange=e=>{diff=e.target.checked;drawView()};$$('[data-remove]').forEach(b=>b.onclick=e=>{e.stopPropagation();if(cols.length<=2)return;cols=cols.filter(x=>x!==b.dataset.remove);sync();drawAll()});$$('[data-add]').forEach(b=>b.onclick=()=>{cols.push(b.dataset.add);sync();drawAll()});
-   let drag=null;$$('.drag-wit').forEach(b=>{b.ondragstart=()=>{drag=b.dataset.w;b.classList.add('dragging')};b.ondragend=()=>b.classList.remove('dragging');b.ondragover=e=>e.preventDefault();b.ondrop=e=>{e.preventDefault();const target=b.dataset.w;if(!drag||drag===target)return;const a=cols.indexOf(drag),t=cols.indexOf(target);cols.splice(a,1);cols.splice(t,0,drag);sync();drawAll()}})
- }
- function drawSummary(){const u=rows()[unit];$('#synSummary').innerHTML=`<div class="syn-locus"><div><span class="kicker">Organized by ${esc(witnessLabel(basis))}</span><h2>${esc(romanLabel(u))}</h2></div><div class="locus-links">${cols.map(w=>witnessPill(w,w)).join('')}</div></div>`}
- function drawView(){const u=rows()[unit];if(!u)return;const visible=cols.map(w=>u.witnesses[w]),base=visible[0]?.text||'',alignments=visible.slice(1).map(x=>alignWords(base,x.text));const refHtml=diff?renderReference(base,alignments):markupText(base,'',true);$('#syn').innerHTML=`<div class="syn-viewport-note">${cols.length>3?'Scroll horizontally inside the synopsis to keep the page frame fixed.':'Columns fit the available page width.'}</div><div class="syn-grid ${cols.length<=3?'syn-fit':'syn-scroll'}" style="--cols:${cols.length}">${cols.map((w,ix)=>{const x=u.witnesses[w],own=x.sections||[];let tx;if(ix===0)tx=refHtml;else tx=diff?renderDiffOps(alignments[ix-1]):markupText(x.text,'',true);return `<article class="syn-col" ${cssVar(w)}><header><div>${witnessPill(w,w)}<span class="reference-tag">${ix===0?'reference':''}</span></div><div class="own-units">${own.length?own.map(s=>`<span>${esc(s.label)}</span>`).join(''):'<span>—</span>'}</div></header><div class="structure-ticks">${own.map((s,j)=>`<i style="left:${j/Math.max(1,own.length)*100}%"></i>`).join('')}</div><div class="syn-text">${tx.replace(/\n/g,'<br>')}</div><footer>${routeLink('edition',{wit:w,unit:own[0]?.index||0},'Open this witness →','link-arrow')}<a href="${D.teiDownloads[w]}" download>TEI ↓</a></footer></article>`}).join('')}</div>`}
- function drawAll(){if(unit<0||unit>=rows().length)unit=0;drawControls();drawSummary();drawView()}
- drawAll();
-}
-
-// ---------- WITNESSES / TRADITION ----------
-function witnesses(){setTimeout(()=>{setupMap();setupRibbon()},0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Textual tradition</div><h1>Witnesses & transmission</h1></div></div><div class="tradition-grid"><div class="card"><div class="kicker">Transmission · De Michelis model</div><h2>A working model, not the project’s final stemma</h2>${liveMap(false)}</div><div class="card"><div class="kicker">Organization</div><h2>Boundaries are part of the evidence</h2><p class="muted">Use a boundary to move directly into a synopsis organized by that witness.</p>${structuralRibbon()}</div></div><div class="wgrid-v7">${witnessCards()}</div><div class="card similarity-card"><div class="kicker">Textual proximity</div><h2>Witness similarity across a common 22-part projection</h2>${similarityMatrix()}</div></div>`}
-function similarityMatrix(){const rows=WITS.map(a=>`<tr><th>${witnessPill(a,a)}</th>${WITS.map(b=>{const v=D.witnessSimilarity[a][b];return `<td style="--sim:${v}" title="${(v*100).toFixed(1)}%">${(v*100).toFixed(1)}</td>`}).join('')}</tr>`).join('');return `<div class="table-scroll"><table class="sim-matrix"><thead><tr><th></th>${WITS.map(w=>`<th>${w}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`}
-
-// ---------- SEARCH ----------
-function searchPage(){setTimeout(setupSearch,0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Search across layers</div><h1>Search ${helpButton('search')}</h1><p>Search witness text, named entities, and controlled concepts. Results retain witness and structural context.</p></div></div><div class="search-box card"><input id="searchInput" type="search" placeholder="Search Russian text or an indexed name…"><select id="searchWit"><option value="all">All texts</option>${ALL.map(w=>`<option value="${w}">${esc(witnessLabel(w))}</option>`).join('')}</select><button id="searchBtn" class="btn btn-primary">Search</button></div><div id="searchSummary" class="result-summary"></div><div id="results" class="results-v7"></div></div>`}
-function setupSearch(){const R=parseRoute(),inp=$('#searchInput');inp.value=R.p.get('q')||'';$('#searchWit').value=R.p.get('wit')||'all';function run(){const q=inp.value.trim(),nw=norm(q),wf=$('#searchWit').value;if(q.length<2){$('#results').innerHTML='<div class="notice">Enter at least two characters.</div>';return}const res=[];for(const w of ALL){if(wf!=='all'&&wf!==w)continue;const segs=w==='reconstructed'?D.reconstructed:D.witnesses[w];for(const s of segs){if(norm(s.text).includes(nw)){const low=s.text.toLowerCase(),ix=low.indexOf(q.toLowerCase()),snippet=s.text.slice(Math.max(0,ix-150),Math.min(s.text.length,ix+q.length+220));res.push({kind:'text',w,s,snippet})}}}for(const [typ,arr] of Object.entries(D.entities))for(const e of arr)if(norm(e.label).includes(nw)||(e.forms||[]).some(f=>norm(f).includes(nw)))res.push({kind:'entity',typ,e});for(const c of D.conceptIndex.concepts)if(norm(c.label).includes(nw))res.push({kind:'concept',c});history.replaceState(null,'',`#search?q=${encodeURIComponent(q)}&wit=${wf}`);$('#searchSummary').textContent=`${res.length} results`;$('#results').innerHTML=res.slice(0,300).map(r=>r.kind==='entity'?`<article class="result-card"><div class="result-type">${TYPE_LABEL[r.typ]}</div><h3>${routeLink('entities',{entity:r.e.id},esc(r.e.label))}</h3><p>${esc((r.e.forms||[]).join(' · '))}</p></article>`:r.kind==='concept'?`<article class="result-card"><div class="result-type">Concept</div><h3>${routeLink('distant',{concept:r.c.id},esc(r.c.label))}</h3></article>`:`<article class="result-card"><div class="result-top">${witnessPill(r.w)}<span>${esc(romanLabel(r.s))}</span></div><p>${markupText(r.snippet,q,true)}</p>${routeLink('edition',{wit:r.w,unit:r.s.index,q},'Open occurrence →','link-arrow')}</article>`).join('')||'<div class="notice">No results.</div>'}$('#searchBtn').onclick=run;inp.onkeydown=e=>{if(e.key==='Enter')run()};if(inp.value)run()}
-
-// ---------- ENTITY INDEX ----------
-function entitiesPage(){setTimeout(setupEntities,0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Named-entity index</div><h1>People, places, organizations & works</h1><p>The index is generated by a fresh corpus-wide NER pass across all reconstructed witnesses and is linked back to every occurrence.</p></div><div class="page-actions"><a class="btn btn-quiet" href="${D.teiDownloads.ner}" download>NER TEI ledger ↓</a></div></div><div class="entity-layout-v7"><aside class="entity-sidebar card"><input id="entityFilter" placeholder="Filter entities…"><div class="entity-type-tabs"><button data-type="all" class="active">All</button>${Object.keys(D.entities).map(t=>`<button data-type="${t}">${TYPE_LABEL[t]}s</button>`).join('')}</div><div id="entityList"></div></aside><section id="entityMain"></section></div></div>`}
-function setupEntities(){const R=parseRoute();let chosen=R.p.get('entity')||null,type='all';const list=[];Object.entries(D.entities).forEach(([typ,arr])=>arr.forEach(e=>list.push({typ,e})));function renderList(filter=''){const n=norm(filter);$('#entityList').innerHTML=list.filter(x=>(type==='all'||x.typ===type)&&(!n||norm(x.e.label+' '+(x.e.forms||[]).join(' ')).includes(n))).map(x=>`<button data-e="${x.e.id}" class="entity-list-row ${chosen===x.e.id?'active':''}"><span><i class="type-dot ${x.typ}"></i>${esc(x.e.label)}</span><small>${TYPE_LABEL[x.typ]}</small></button>`).join('');$$('[data-e]').forEach(b=>b.onclick=()=>{chosen=b.dataset.e;history.replaceState(null,'',`#entities?entity=${chosen}`);renderList($('#entityFilter').value);renderMain()})}function renderMain(){if(!chosen){renderOverview();return}const x=entityById(chosen);if(!x){renderOverview();return}const {typ,e}=x,occ=D.nerIndex.occurrences.filter(o=>o.entity===e.id),freq=ALL.map(w=>[w,D.nerIndex.frequency[w]?.[e.id]||0]),max=Math.max(1,...freq.map(x=>x[1]));const neigh=[];for(const [k,v] of Object.entries(D.knowledgeGraph.pairs||{})){const [a,b]=k.split('|');if(a===e.id||b===e.id){const other=a===e.id?b:a,oe=entityById(other);if(oe)neigh.push([oe.e,v])}}neigh.sort((a,b)=>b[1]-a[1]);$('#entityMain').innerHTML=`<div class="entity-profile card"><div class="result-type">${TYPE_LABEL[typ]}</div><h2>${esc(e.label)}</h2><div class="surface-forms">${(e.forms||[]).map(f=>`<span>${esc(f)}</span>`).join('')}</div>${e.note?`<p class="muted">${esc(e.note)}</p>`:''}<h3>Distribution by witness</h3><div class="bars-v7">${freq.map(([w,c])=>`<button onclick="go('search',{q:'${encodeURIComponent(e.forms?.[0]||e.label)}',wit:'${w}'})"><span>${witnessPill(w,w)}</span><i style="width:${Math.max(2,c/max*100)}%"></i><b>${c}</b></button>`).join('')}</div><h3>Co-occurring entities</h3><div class="chips">${neigh.slice(0,18).map(([n,c])=>routeLink('entities',{entity:n.id},`${esc(n.label)} <small>${c}</small>`,'chip')).join('')||'<span class="muted">No close co-occurrences.</span>'}</div>${typ==='places'&&e.lat!==undefined?`<div class="entity-map-link">${routeLink('distant',{view:'geo',place:e.id},'Locate in spatial view →','link-arrow')}</div>`:''}</div><div class="occurrences card"><div class="card-head"><h3>Occurrences</h3><span>${occ.length}</span></div>${occ.slice(0,250).map(o=>`<article><div class="result-top">${witnessPill(o.witness,o.witness)}<span>${esc(o.unit_label)}</span></div><p>…${markupText(o.snippet,o.form,true)}…</p>${routeLink('edition',{wit:o.witness,unit:o.unit_index,q:o.form},'Open in context →','link-arrow')}</article>`).join('')}</div>`}function renderOverview(){const top=D.nerIndex.matrix.slice().sort((a,b)=>Object.values(b.counts).reduce((x,y)=>x+y,0)-Object.values(a.counts).reduce((x,y)=>x+y,0)).slice(0,28),mx=Math.max(...top.map(x=>Object.values(x.counts).reduce((a,b)=>a+b,0)),1);$('#entityMain').innerHTML=`<div class="card"><div class="kicker">NER overview</div><h2>${D.nerMeta.occurrences} mentions across six text views</h2><p class="muted">${esc(D.nerMeta.method)}</p><div class="ner-stats">${Object.entries(D.nerMeta.entity_counts).map(([k,v])=>`<div><b>${v}</b><span>${TYPE_LABEL[k]} authorities</span></div>`).join('')}</div></div><div class="card"><h3>Most frequent entities</h3><div class="rank-bars-v7">${top.map(x=>{const n=Object.values(x.counts).reduce((a,b)=>a+b,0);return `<button data-open="${x.id}"><span>${esc(x.label)}</span><i style="width:${n/mx*100}%"></i><b>${n}</b></button>`}).join('')}</div></div>`;$$('[data-open]').forEach(b=>b.onclick=()=>{chosen=b.dataset.open;history.replaceState(null,'',`#entities?entity=${chosen}`);renderList();renderMain()})}$('#entityFilter').oninput=e=>renderList(e.target.value);$$('.entity-type-tabs button').forEach(b=>b.onclick=()=>{type=b.dataset.type;$$('.entity-type-tabs button').forEach(x=>x.classList.toggle('active',x===b));renderList($('#entityFilter').value)});renderList();renderMain()}
-
-// ---------- DISTANT READING ----------
-function distant(){setTimeout(setupDistant,0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Distant reading</div><h1>Patterns across witnesses</h1><p>Every visualization is an entry point back into the edition. The goal is to expose difference, distribution, and association without replacing close reading.</p></div></div><div class="distant-tabs"><button data-view="overview" class="active">Overview</button><button data-view="atlas">Entity atlas</button><button data-view="diff">Witness differences</button><button data-view="geo">Geography</button><button data-view="network">Knowledge network</button></div><div id="distantMain"></div></div>`}
-function setupDistant(){const R=parseRoute();let view=R.p.get('view')||'overview';$$('.distant-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));function setView(v){view=v;$$('.distant-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.view===v));history.replaceState(null,'',`#distant?view=${v}`);render()}function render(){if(view==='atlas')renderAtlas();else if(view==='geo')renderGeo();else if(view==='network')renderNetwork();else if(view==='diff')renderDiff();else renderOverview()}$$('.distant-tabs button').forEach(b=>b.onclick=()=>setView(b.dataset.view));function renderAtlas(){$('#distantMain').innerHTML=`<div class="card atlas-card"><div class="card-head"><div><div class="kicker">Entity atlas</div><h2>A map of named knowledge across the witnesses</h2><p class="muted">The horizontal axis is a weighted profile across K, A1, B, A2, and N; vertical bands separate entity types. This is an exploratory map, not a stemma.</p></div><span class="muted">Select an entity to open all occurrences</span></div>${entityAtlas(false)}</div>`}function renderOverview(){const types=Object.keys(D.entities);$('#distantMain').innerHTML=`<div class="distant-grid"><div class="card"><div class="kicker">Named entities</div><h2>Mentions by witness</h2><div class="witness-total-bars">${ALL.map(w=>{const n=D.nerMeta.by_witness[w]||0;return `<button onclick="go('entities',{})">${witnessPill(w,w)}<i style="width:${n/Math.max(...Object.values(D.nerMeta.by_witness))*100}%"></i><b>${n}</b></button>`}).join('')}</div></div><div class="card"><div class="kicker">Concept profile</div><h2>Top indexed concepts</h2>${conceptOverview()}</div></div><div class="card wide"><div class="kicker">Textual similarity</div><h2>Witness-to-witness proximity</h2>${similarityMatrix()}</div></div><div class="card wide"><div class="kicker">Variation landscape</div><h2>Where the tradition changes most</h2>${varianceLandscape()}</div></div></div>`;setTimeout(setupVariance,0)}function conceptOverview(){const totals=D.conceptIndex.concepts.map(c=>[c,D.conceptIndex.frequency.reconstructed[c.id]||0]).sort((a,b)=>b[1]-a[1]).slice(0,12),max=Math.max(...totals.map(x=>x[1]),1);return `<div class="concept-bars">${totals.map(([c,n])=>`<button onclick="go('distant',{view:'diff'})"><span>${esc(c.label)}</span><i style="width:${n/max*100}%"></i><b>${n}</b></button>`).join('')}</div>`}function renderDiff(){const rows=D.nerIndex.matrix.filter(x=>x.spread>0).slice(0,30);const max=Math.max(...rows.flatMap(x=>Object.values(x.counts)),1);$('#distantMain').innerHTML=`<div class="card"><div class="card-head"><div><div class="kicker">Entity fingerprints</div><h2>Which named entities distinguish witnesses?</h2></div><span class="muted">Sorted by cross-witness spread</span></div><div class="heat-table"><div class="heat-row head"><span>Entity</span>${WITS.map(w=>`<b>${w}</b>`).join('')}</div>${rows.map(r=>`<button class="heat-row" onclick="go('entities',{entity:'${r.id}'})"><span>${esc(r.label)}</span>${WITS.map(w=>`<i style="--h:${(r.counts[w]||0)/max}" title="${w}: ${r.counts[w]||0}">${r.counts[w]||''}</i>`).join('')}</button>`).join('')}</div></div><div class="card"><div class="kicker">Concept fingerprints</div><h2>Controlled concepts by witness</h2>${conceptHeatmap()}</div>`}function conceptHeatmap(){const cs=D.conceptIndex.concepts,max=Math.max(...WITS.flatMap(w=>cs.map(c=>D.conceptIndex.frequency[w][c.id]||0)),1);return `<div class="heat-table concepts"><div class="heat-row head"><span>Concept</span>${WITS.map(w=>`<b>${w}</b>`).join('')}</div>${cs.map(c=>`<div class="heat-row"><span>${esc(c.label)}</span>${WITS.map(w=>{const n=D.conceptIndex.frequency[w][c.id]||0;return `<i style="--h:${n/max}" title="${w}: ${n}">${n||''}</i>`}).join('')}</div>`).join('')}</div>`}function renderGeo(){const places=D.entities.places.filter(p=>p.lat!==undefined),counts={};places.forEach(p=>counts[p.id]=ALL.reduce((s,w)=>s+(D.nerIndex.frequency[w]?.[p.id]||0),0));const max=Math.max(...Object.values(counts),1);const x=lon=>(lon+15)/(125+15)*900,y=lat=>(72-lat)/(72-24)*470;$('#distantMain').innerHTML=`<div class="card geo-card"><div class="card-head"><div><div class="kicker">Spatial index</div><h2>Places named across the witnesses</h2></div><span class="muted">Circle size = corpus mentions</span></div><svg class="geo-map" viewBox="0 0 900 470">${[-10,10,30,50,70,90,110].map(l=>`<line x1="${x(l)}" y1="0" x2="${x(l)}" y2="470"/>`).join('')}${[30,40,50,60,70].map(l=>`<line x1="0" y1="${y(l)}" x2="900" y2="${y(l)}"/>`).join('')}${places.map(p=>{const n=counts[p.id],r=5+12*Math.sqrt(n/max);return `<g class="place-dot" data-place="${p.id}" tabindex="0"><circle cx="${x(p.lon)}" cy="${y(p.lat)}" r="${r}"/><text x="${x(p.lon)+r+5}" y="${y(p.lat)+4}">${esc(p.label)}</text><title>${esc(p.label)}: ${n} mentions</title></g>`}).join('')}</svg></div><div class="card"><div class="kicker">Place × witness</div><h2>Geographic differences</h2><div class="place-list">${places.sort((a,b)=>counts[b.id]-counts[a.id]).map(p=>`<button data-place="${p.id}"><span>${esc(p.label)}</span><div>${WITS.map(w=>{const n=D.nerIndex.frequency[w]?.[p.id]||0;return `<i ${cssVar(w)} title="${w}: ${n}" style="height:${4+Math.min(36,n*4)}px"></i>`}).join('')}</div><b>${counts[p.id]}</b></button>`).join('')}</div></div>`;$$('[data-place]').forEach(b=>b.onclick=()=>go('entities',{entity:b.dataset.place}))}function renderNetwork(){const pairs=Object.entries(D.knowledgeGraph.pairs).sort((a,b)=>b[1]-a[1]).slice(0,50);const degree=CounterJS(pairs.flatMap(([k,v])=>k.split('|').flatMap(id=>Array(Math.min(v,5)).fill(id))));const ids=Object.entries(degree).sort((a,b)=>b[1]-a[1]).slice(0,28).map(x=>x[0]),idset=new Set(ids),edges=pairs.filter(([k])=>k.split('|').every(x=>idset.has(x))).slice(0,38);const cx=430,cy=285,R=215,pos={};ids.forEach((id,i)=>{const a=-Math.PI/2+i*2*Math.PI/ids.length;pos[id]=[cx+Math.cos(a)*R,cy+Math.sin(a)*R]});const maxd=Math.max(...Object.values(degree),1);$('#distantMain').innerHTML=`<div class="card network-card"><div class="card-head"><div><div class="kicker">Co-occurrence network</div><h2>Named entities that appear near one another</h2></div><span class="muted">2-sentence windows; select a node to open its index</span></div><svg class="knowledge-net" viewBox="0 0 860 570">${edges.map(([k,v])=>{const [a,b]=k.split('|'),A=pos[a],B=pos[b];return `<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" style="--w:${Math.min(1,v/6)}" data-a="${a}" data-b="${b}"/>`}).join('')}${ids.map(id=>{const p=pos[id],x=entityById(id),r=9+12*(degree[id]/maxd);return `<g class="kn-node ${x?.typ||''}" data-e="${id}" tabindex="0"><circle cx="${p[0]}" cy="${p[1]}" r="${r}"/><text x="${p[0]}" y="${p[1]+r+14}">${esc(x?.e.label||id)}</text></g>`}).join('')}</svg><div id="netInfo" class="network-info muted">Hover a node to isolate its immediate network.</div></div>`;$$('.kn-node').forEach(n=>{n.onclick=()=>go('entities',{entity:n.dataset.e});n.onmouseenter=()=>{const id=n.dataset.e;$$('.knowledge-net line').forEach(l=>l.classList.toggle('hot',l.dataset.a===id||l.dataset.b===id));$$('.kn-node').forEach(x=>x.classList.toggle('dim',x.dataset.e!==id&&!edges.some(([k])=>{const [a,b]=k.split('|');return (a===id&&b===x.dataset.e)||(b===id&&a===x.dataset.e)})));$('#netInfo').textContent=entityById(id)?.e.label||id};n.onmouseleave=()=>{$$('.knowledge-net line').forEach(l=>l.classList.remove('hot'));$$('.kn-node').forEach(x=>x.classList.remove('dim'))}})}render();}
-
-
-// ---------- RESEARCH WORKSPACE ----------
-function researchPage(){setTimeout(setupResearch,0);return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Research workspace</div><h1>Loci & annotations</h1><p class="muted">A bridge between the provisional De Michelis workbench and future documentary witness ingestion.</p></div><div class="page-actions"><button id="exportAnnJson" class="btn btn-quiet">Export JSON ↓</button><button id="exportAnnTei" class="btn btn-quiet">Export TEI ↓</button><label class="btn btn-quiet file-btn">Import JSON<input id="importAnn" type="file" accept="application/json" hidden></label></div></div><div class="research-workspace"><aside class="card research-sidebar"><div class="side-title">Canonical loci</div><input id="locusFilter" class="research-filter" placeholder="Locus, protocol, note…"><div id="locusList" class="locus-list"></div></aside><main><section id="locusDetail" class="card locus-detail"></section><section class="card annotations-workbench"><div class="card-head"><div><div class="kicker">Interpretive layer</div><h2>Research annotations</h2></div><span id="annCount"></span></div><div class="annotation-filters"><select id="annWitness"><option value="">All texts</option>${ALL.map(w=>`<option value="${w}">${esc(witnessLabel(w))}</option>`).join('')}</select><select id="annTag"><option value="">All tags</option>${(D.annotationTaxonomy?.tags||[]).map(t=>`<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select></div><div id="annotationList" class="annotation-list"></div></section></main></div></div>`}
-function setupResearch(){let selected=(D.locusMap?.loci||[])[0]?.id||null;const list=D.locusMap?.loci||[];function drawLoci(q=''){const n=norm(q);const xs=list.filter(l=>!n||norm(`${l.id} ${l.reconstructed_label} ${l.from_note||''} ${l.to_note||''} ${l.incipit}`).includes(n)).slice(0,800);$('#locusList').innerHTML=xs.map(l=>`<button data-locus="${l.id}" class="${l.id===selected?'active':''}"><b>${l.id}</b><span>${esc(l.reconstructed_label||'')} · n.${l.from_note||'∅'}→${l.to_note||'end'}</span><small>${esc(l.incipit||'')}</small></button>`).join('');$$('[data-locus]').forEach(b=>b.onclick=()=>{selected=b.dataset.locus;drawLoci($('#locusFilter').value);drawDetail()})}function drawDetail(){const l=list.find(x=>x.id===selected);if(!l){$('#locusDetail').innerHTML='<p class="muted">No locus selected.</p>';return}$('#locusDetail').innerHTML=`<div class="kicker">Canonical locus</div><h2>${l.id}</h2><p class="locus-incipit">${esc(l.incipit||'')}</p><div class="locus-meta"><span>De Michelis: ${esc(l.reconstructed_label)}</span><span>apparatus anchors: ${l.from_note||'start'} → ${l.to_note||'end'}</span></div><h3>Current structural mappings</h3><div class="locus-mappings">${Object.entries(l.mappings||{}).map(([w,m])=>`<button onclick="go('edition',{wit:'${w}',unit:${m.unit_index}})">${witnessPill(w,w)}<span>${esc(m.unit_label||'')}</span></button>`).join('')}</div><div class="provenance-box"><b>Why this matters</b><span>The locus ID is independent of protocol numbering. Future documentary witnesses can align to this ID even when their protocol boundaries differ.</span></div>`}function drawAnnotations(){const wf=$('#annWitness').value,tf=$('#annTag').value,xs=loadResearchAnnotations().filter(a=>(!wf||a.witness===wf)&&(!tf||(a.tags||[]).includes(tf)));$('#annCount').textContent=`${xs.length} local annotation${xs.length===1?'':'s'}`;$('#annotationList').innerHTML=xs.length?xs.slice().reverse().map(a=>`<article><div class="annotation-top">${witnessPill(a.witness,a.witness)}<b>${esc(a.unit_label||('Unit '+a.unit_index))}</b><button data-del="${a.id}" title="Delete">×</button></div><div class="chips">${(a.tags||[]).map(t=>`<span class="chip">${esc(annotationTag(t)?.label||t)}</span>`).join('')}</div>${a.quote?`<blockquote>${esc(a.quote)}</blockquote>`:''}<p>${esc(a.note||'')}</p><div class="annotation-foot"><span>${(a.loci||[]).map(x=>`<button data-jump-locus="${x}">${x}</button>`).join(' ')}</span><a href="#edition?wit=${encodeURIComponent(a.witness)}&unit=${a.unit_index}">open text →</a></div></article>`).join(''):'<div class="empty-state"><b>No local annotations yet.</b><span>Select text in the Edition and choose “Annotate selection”.</span></div>';$$('[data-del]').forEach(b=>b.onclick=()=>{saveResearchAnnotations(loadResearchAnnotations().filter(a=>a.id!==b.dataset.del));drawAnnotations()});$$('[data-jump-locus]').forEach(b=>b.onclick=()=>{selected=b.dataset.jumpLocus;drawLoci($('#locusFilter').value);drawDetail();$('#locusDetail').scrollIntoView({behavior:'smooth'})})}$('#locusFilter').oninput=e=>drawLoci(e.target.value);$('#annWitness').onchange=drawAnnotations;$('#annTag').onchange=drawAnnotations;$('#exportAnnJson').onclick=exportAnnotationsJSON;$('#exportAnnTei').onclick=exportAnnotationsTEI;$('#importAnn').onchange=e=>{const f=e.target.files?.[0];if(!f)return;const rd=new FileReader();rd.onload=()=>{try{const obj=JSON.parse(rd.result),xs=Array.isArray(obj)?obj:obj.annotations;if(!Array.isArray(xs))throw Error();saveResearchAnnotations(xs);drawAnnotations()}catch(err){alert('Could not import annotation JSON.')}};rd.readAsText(f)};window.addEventListener('research-annotations-changed',drawAnnotations);drawLoci();drawDetail();drawAnnotations()}
-
-// ---------- METHOD ----------
-function method(){return `<div class="page-shell"><div class="page-title"><div><div class="kicker">Documentation · architecture 0.2</div><h1>Editorial method & data architecture</h1></div></div><div class="method-grid"><div class="card"><h2>What version 2 is</h2><p>This is a provisional De Michelis-based research environment. De Michelis’s text is treated as a reconstruction/reference text. K, A1, A2, N and B are continuous <b>derived reconstructions</b> made from his apparatus and are retained to test the research tools until documentary transcriptions replace them.</p><p>The interface and identifiers are designed so that this replacement does not require rebuilding the synopsis, search, entity index, or distant-reading views.</p></div><div class="card"><h2>Three note layers</h2><p><b>Asterisk notes</b> are historical source notes and are separated from the running text. <b>Numbered notes</b> are De Michelis’s critical apparatus. <b>Letter markers</b> are source parallels to Joly and are treated as a separate alignment layer.</p></div><div class="card"><h2>Provenance</h2><p>The De Michelis reconstruction is K-based but is not a documentary transcription of K. Span-level provisional provenance is now shown directly in the reconstructed text: agreement with the apparatus-derived K, material without corresponding K tokens, and readings differing from K. It will be replaced by documentary collation when the Znamja scan is ingested.</p></div><div class="card"><h2>Transmission hypotheses</h2><p>The current graph is explicitly labelled as the <b>De Michelis model</b>. The architecture supports additional named hypotheses, including Sabrina’s developing model, without replacing one model with another as if either were certain.</p></div><div class="card"><h2>TEI downloads</h2><div class="download-grid">${Object.entries(D.teiDownloads).map(([k,v])=>`<a href="${v}" download><span>${esc(k)}</span><b>↓</b></a>`).join('')}</div><p class="muted">See <code>docs/SYSTEM_ARCHITECTURE_v0.2.md</code> in the repository for the full target model.</p></div><div class="card"><h2>Canonical loci</h2><p>The witness-independent locus layer now provides 3603 stable alignment targets across the reconstructed continuum. Protocol numbers remain witness-specific.</p></div><div class="card"><h2>Documentary witness contract</h2><p>A TEI template, Relax NG schema, and validator define how scanned witnesses will enter later without changing the application architecture.</p></div><div class="card"><h2>Research annotations</h2><p>Interpretive annotations are now a separate local-first layer. Select text in the reader, tag it, add a note, and export the annotations as JSON or stand-off TEI.</p></div><div class="card"><h2>Known limits</h2><p>The present witness texts are provisional. Printed apparatus notes 380 and 2502 remain source anomalies. The Appendix has been exhaustively checked for historical asterisk notes: two source notes, (*) and (**), occur in Protocol II. Other OCR asterisks were visually verified as superscript/layout artifacts. Documentary ingestion will later verify their readings directly in each witness.</p></div></div>`}
-
-
-// ---------- contextual research guide ----------
-const GUIDE_PAGES={
-  home:{title:'Project map',lead:'The home page is the orientation layer. Use it to enter the edition through textual transmission, structural variation, entities, or individual witnesses.',tips:[
-    ['Transmission map','Hover over a node to trace relationships. Select a surviving witness to read it; select a hypothetical stage to compare its descendants.'],
-    ['Variation landscape','Darker cells mark loci with more variation. Select a protocol to open that locus in the synopsis.'],
-    ['Competing structures','The 22 / 27 / 24 ribbons show that witnesses divide the same textual continuum differently. Select any segment to enter the comparison from that witness structure.'],
-    ['Entity atlas','Use the distant-reading map to see which people, places, organizations, and works cluster in different witnesses. Every node returns to occurrences in the text.']
-  ]},
-  edition:{title:'Close reading',lead:'Read one witness at a time while keeping its own internal structure, apparatus, entity links, and the boundaries of other witnesses visible.',tips:[
-    ['Choose a text','Switch between the reconstructed text and K, A1, A2, N, or B. The navigation list changes with the structure of the selected witness.'],
-    ['Protocol anatomy','The strip above the text maps internal blocks. Select a block to jump to it and inspect its variation, concepts, entities, and cross-witness boundaries.'],
-    ['Inspector','Use Anatomy for structure, Source notes for historical asterisk notes, Apparatus for De Michelis’s textual operations, and Entities for named references.'],
-    ['Compare or download','“Compare this locus” opens the same passage in the synopsis. The TEI button downloads the selected encoded text.']
-  ]},
-  synopsis:{title:'Comparative synopsis',lead:'The synopsis separates two decisions: which witness supplies the organizing structure, and which witnesses are displayed for comparison.',tips:[
-    ['Organizing structure','Choose K, A1, A2, N, B, or the reconstruction as the structural basis. Rows follow that text’s divisions rather than forcing all witnesses into one numbering system.'],
-    ['Add, remove, reorder','Use the witness controls to decide which columns are visible. Reorder witnesses so that the first visible column becomes the textual reference for highlighting.'],
-    ['Read the colors','Added text, substitutions, and gaps use different visual treatments. Witness identity has its own persistent color and is never encoded by variant color alone.'],
-    ['Stay aligned','With many witnesses, horizontal scrolling is contained inside the synopsis so the page frame remains fixed.']
-  ]},
-  witnesses:{title:'Textual tradition',lead:'This page explains the surviving witnesses, hypothetical stages, relationships, and the competing 22 / 27 / 24 organizations.',tips:[
-    ['Witness cards','Open a witness directly for close reading or send it to the comparative view.'],
-    ['Transmission','The map represents the editorial reconstruction of descent and contamination; it is not a simple genealogical tree.'],
-    ['Structure','Use the structural comparison to see where witnesses place protocol boundaries differently.']
-  ]},
-  search:{title:'Search',lead:'Search across the reconstructed edition and all five witness reconstructions without losing the path back to the textual context.',tips:[
-    ['Scope','Restrict the search to a witness when you want to test the distribution of a reading or name.'],
-    ['Results','Each result opens the exact witness and unit, with the query highlighted in context.'],
-    ['Entities','For named people, places, organizations, or works, the Index provides a more structured path than plain text search.']
-  ]},
-  entities:{title:'Entity index',lead:'The index connects named entities to every encoded occurrence, their witness distribution, and nearby entities.',tips:[
-    ['Filter','Browse by entity type or search the authority forms used by the NER layer.'],
-    ['Distribution','Bars show how often an entity appears in each witness.'],
-    ['Occurrences','Open any occurrence to return to the exact protocol and witness.'],
-    ['Distant reading','Places link to the geographic view; co-occurring entities connect the index to the knowledge network.']
-  ]},
-  distant:{title:'Distant reading',lead:'These visualizations are navigational views of the same encoded corpus. They are designed to expose distribution and difference, then return you to close reading.',tips:[
-    ['Entity atlas','Maps entities by their weighted witness profile and entity type. Node size reflects total mentions.'],
-    ['Witness differences','Entity and concept fingerprints show which indexed features vary most across witnesses.'],
-    ['Geography','The spatial view maps indexed places and compares their frequency across witnesses.'],
-    ['Knowledge network','Edges represent close co-occurrence in two-sentence windows. Select a node to inspect all occurrences.']
-  ]},
-  research:{title:'Research workspace',lead:'Inspect the witness-independent locus map and manage interpretive annotations without mixing them into documentary transcription.',tips:[['Canonical loci','Locus IDs remain stable across competing protocol divisions and provide future alignment targets.'],['Annotate','Select text in Close Reading and choose Annotate selection. Tags and notes are stored locally in your browser.'],['Export','Export JSON for round-trip editing or stand-off TEI for preservation and review.'],['Documentary future','When direct witnesses are ingested, they will map to these loci without inheriting De Michelis protocol numbering.']]},
-  method:{title:'Method and TEI',lead:'This page documents the editorial model, analytical layers, unresolved source anomalies, and TEI downloads.',tips:[
-    ['TEI','Download the complete package or individual witness encodings.'],
-    ['Editorial model','The reconstructed text, witness texts, apparatus, named entities, and structural relations are encoded as distinct but linked layers.'],
-    ['Limits','Source anomalies remain marked rather than silently normalized or supplied.']
-  ]}
+window.addEventListener('hashchange',()=>{route=parseHash();render();});
+const VIEWS=['home','read','flow','protocol','words','variants','search','map','notes','review','docs'];
+const ICON={
+ home:'<path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+ read:'<path d="M4 5a2 2 0 012-2h6v18H6a2 2 0 01-2-2z"/><path d="M20 5a2 2 0 00-2-2h-6v18h6a2 2 0 002-2z"/>',
+ flow:'<path d="M3 6h5c5 0 5 12 10 12h3"/><path d="M3 18h5c5 0 5-12 10-12h3"/>',
+ protocol:'<path d="M4 7h6M4 12h6M4 17h6"/><path d="M14 7h6M14 12h6M14 17h6"/><path d="M10 7c2 0 2 5 4 5M10 17c2 0 2-5 4-5"/>',
+ words:'<path d="M7 7h13M7 7l3-3M7 7l3 3"/><path d="M17 17H4M17 17l-3-3M17 17l-3 3"/>',
+ variants:'<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+ search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+ map:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ notes:'<path d="M4 20l1-5L16 4a2.1 2.1 0 013 3L8 18z"/><path d="M13 7l4 4"/>',
+ review:'<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+ docs:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/>',
+ back:'<path d="M10 6L4 12l6 6M4 12h16"/>',
+ link:'<path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/>'
 };
-const GUIDE_OVERVIEW=[
-  ['Read','Close reading of one witness, with its own protocol structure and internal anatomy.','#edition'],
-  ['Compare','A configurable synopsis: choose the organizing structure, visible witnesses, and their order.','#synopsis'],
-  ['Tradition','Witness descriptions, the transmission map, and the 22 / 27 / 24 structural problem.','#witnesses'],
-  ['Search','Full-text search across the reconstruction and witness texts.','#search'],
-  ['Index','People, places, organizations, and works, linked to all occurrences.','#entities'],
-  ['Distant','Entity atlas, witness fingerprints, geography, co-occurrence, and variation landscape.','#distant'],
-  ['Research','Canonical loci and local-first interpretive annotations.','#research'],
-  ['Method','Editorial principles and one-click TEI downloads.','#method']
-];
-const HELP_CATALOG={"edition":{"title":"Edition / Close reading","status":"working","summary":"Close reading of the De Michelis reconstruction and provisional witness projections.","details":["Text selector switches between De Michelis and the provisional witness projections.","Structure uses each view’s own protocol divisions; canonical loci sit underneath and are witness-independent.","The right inspector separates textual structure, provisional K provenance, historical source notes, De Michelis apparatus, named entities, and researcher annotations.","The K/A1/A2/N/B texts are not documentary transcriptions. They are apparatus-derived scaffolding and must not be cited as if they were the printed witnesses."]},"anatomy":{"title":"Protocol anatomy","status":"provisional","summary":"A navigation aid that divides a protocol into internal blocks.","details":["Where De Michelis marks Joly-source loci they may help delimit blocks; elsewhere neutral sentence groups are used.","This is not an interpretation of authorship or a claim about historical compositional layers.","The layer can be revised without changing canonical locus IDs."]},"provenance":{"title":"K provenance","status":"provisional","summary":"Local comparison of the De Michelis reconstruction with the provisional K projection.","details":["K-attested means the aligned provisional K text agrees locally.","Supplied / not in K means De Michelis contains material absent from the temporary K projection.","Differs from K means both contain text but the readings differ.","This layer will be recalculated from the documentary Znamja transcription when that witness is ingested."]},"source-notes":{"title":"Historical source notes","status":"working","summary":"Notes marked by historical asterisks that belong to the textual tradition rather than to De Michelis’s modern apparatus.","details":["The marker stays at its exact position in the running text.","The note body is stored separately and can be opened from the marker.","In the present De Michelis appendix two unambiguous historical asterisk notes were identified in Protocol II.","Documentary witnesses will later verify their exact wording and distribution."]},"apparatus":{"title":"De Michelis critical apparatus","status":"working","summary":"Numbered notes recording readings and omissions across the editions used by De Michelis.","details":["This is preserved as scholarly evidence and provenance.","It is not the final project collation.","Once documentary witnesses are ingested, direct comparison of those witnesses will become primary and this apparatus will remain a reference layer."]},"entities":{"title":"Named entities","status":"experimental","summary":"Indexed people, places, organizations, and works linked to occurrences in the current text views.","details":["The index is a research aid, not a definitive authority file.","Counts for provisional witnesses inherit the limitations of those apparatus-derived texts.","Entities will be recomputed for documentary transcriptions."]},"annotations":{"title":"Research annotations","status":"working-local","summary":"Interpretive annotations created by the researcher and deliberately separated from transcription and apparatus.","details":["Annotations are stored locally in the browser until exported.","They may contain hypotheses such as economic discourse, editorial voice, or a possible Sharapov/Boutmy parallel.","They are not documentary facts and are not automatically committed to canonical TEI.","Use JSON or TEI export for preservation and review."]},"synopsis":{"title":"Synopsis / Compare","status":"working-provisional-data","summary":"Configurable comparison across witness views using non-parallel structures.","details":["Choose an organizing witness/structure and reorder visible witnesses.","Differences are generated from the current text layers.","Because K/A1/A2/N/B are currently provisional apparatus-derived reconstructions, the synopsis is a tool-building preview rather than the final collation.","The interface is designed so documentary witnesses can replace the provisional layers without redesigning the synopsis."]},"tradition":{"title":"Tradition / transmission model","status":"hypothesis","summary":"A visualization of textual relationships, not a settled stemma of the project.","details":["The current graph represents the De Michelis model as a working hypothesis.","The architecture supports additional, versioned transmission hypotheses, including a future model formulated by the research team.","Solid-looking graphical links should not be read as newly established historical facts."]},"search":{"title":"Search","status":"working-provisional-data","summary":"Full-text search across the De Michelis reconstruction and current witness projections.","details":["Search results are linked back to close reading.","Witness-specific results currently reflect the provisional reconstructed witness text.","Search will automatically become more reliable when documentary transcriptions replace those projections."]},"index":{"title":"Index","status":"experimental","summary":"Authority-style browser for people, places, organizations, and works.","details":["Each entry links to current occurrences.","Forms and counts may require correction as the corpus grows.","The index is designed to survive witness replacement because entity IDs are separate from witness text IDs."]},"distant":{"title":"Distant reading","status":"experimental","summary":"Exploratory aggregate views: entity atlas, witness fingerprints, geography, co-occurrence, concepts, and variation density.","details":["These visualizations are exploratory research tools, not arguments or conclusions.","Any witness comparison is currently constrained by apparatus-derived witness projections.","The same views can later be recomputed from documentary witnesses without changing the interface."]},"loci":{"title":"Canonical loci","status":"working-infrastructure","summary":"Stable witness-independent anchors used to connect non-parallel textual structures.","details":["A locus is not a protocol number.","Protocol divisions may differ across witnesses while the canonical locus identifier remains stable.","Current mappings are provisional and can be refined when documentary witnesses are aligned.","Stable locus IDs are the main mechanism that allows future witnesses to be inserted without rebuilding the system."]},"research":{"title":"Research workspace","status":"working","summary":"Workspace for canonical loci and local-first interpretive annotations.","details":["Use the locus browser to inspect cross-witness structural mappings.","Use annotations for hypotheses and research notes, not for corrections to documentary transcription.","Repository-level persistence is not implemented yet; export annotations before moving browsers or clearing local data."]},"method":{"title":"Method","status":"working","summary":"Editorial principles, architecture notes, downloads, and project documentation.","details":["This page should be the first place to check what is documentary, reconstructed, provisional, experimental, or planned.","Version 2.3 adds project history and witness-ingestion documentation as mandatory maintenance files."]},"tei":{"title":"TEI downloads","status":"working-provisional-content","summary":"Downloadable TEI representing the current project data layers.","details":["TEI structure is designed for the target architecture.","Witness TEI files for K/A1/A2/N/B are currently provisional reconstructions, not diplomatic transcriptions.","Future documentary witness TEI will use the ingestion contract and stable locus layer."]},"ingestion":{"title":"Future witness ingestion","status":"ready-for-files","summary":"Prepared import path for transcriptions produced outside the system, including eScriptorium exports.","details":["Preferred target inside the project is diplomatic TEI.","PAGE XML, ALTO XML, plain text, and direct TEI can enter through adapters.","Import and alignment are separate operations: first preserve the witness faithfully, then align it to canonical loci.","No real witness from the shared folders is ingested in version 2.3."]},"not-working":{"title":"Functions not yet implemented","status":"planned","summary":"Known future functions are documented rather than silently appearing incomplete.","details":["Shared server-side persistence for research annotations is not implemented.","Documentary witness scans/transcriptions have not yet been ingested.","Final witness collation and a project-specific transmission hypothesis are not yet implemented.","The current entity/concept/distant-reading results should be regenerated when documentary texts arrive."]}};
-const HELP_PAGE_TOPICS={home:['not-working'],edition:['edition','anatomy','provenance','source-notes','apparatus','entities','annotations','tei'],synopsis:['synopsis','loci','tei'],witnesses:['tradition','ingestion','not-working'],search:['search'],entities:['index','entities'],distant:['distant'],research:['research','loci','annotations','ingestion'],method:['method','tei','ingestion','not-working']};
-function helpStatusLabel(s){return (s||'').replaceAll('-',' ')}
-function helpTopicCard(id){const x=HELP_CATALOG[id];if(!x)return '';return `<article class="help-topic" id="help-${id}"><div class="help-topic-head"><div><div class="kicker">${esc(id)}</div><h3>${esc(x.title)}</h3></div><span class="help-status status-${esc(x.status)}">${esc(helpStatusLabel(x.status))}</span></div><p class="help-summary">${esc(x.summary)}</p><ul>${(x.details||[]).map(t=>`<li>${esc(t)}</li>`).join('')}</ul></article>`}
-function guideMarkup(page){
- const g=GUIDE_PAGES[page]||GUIDE_PAGES.home, ids=HELP_PAGE_TOPICS[page]||[];
- return `<div class="help-tabs"><button class="active" data-help-tab="page">This page</button><button data-help-tab="catalog">All functions</button><button data-help-tab="history">Version history</button></div><div class="help-tab-pane active" data-help-pane="page"><div class="guide-current"><div class="guide-page-tag">On this page</div><h3>${esc(g.title)}</h3><p>${esc(g.lead)}</p><div class="guide-tips">${g.tips.map(([h,t],i)=>`<div class="guide-tip"><span>${i+1}</span><div><b>${esc(h)}</b><p>${esc(t)}</p></div></div>`).join('')}</div></div><div class="help-topic-list">${ids.map(helpTopicCard).join('')}</div></div><div class="help-tab-pane" data-help-pane="catalog"><div class="guide-page-tag">Full function catalogue</div><h3>What every part of the system does</h3><p class="muted">Each function is labelled by evidentiary/implementation status. “Provisional” and “experimental” are not errors: they mark layers that will be replaced or recomputed when documentary witnesses arrive.</p><div class="help-topic-list">${Object.keys(HELP_CATALOG).map(helpTopicCard).join('')}</div></div><div class="help-tab-pane" data-help-pane="history"><div class="guide-page-tag">Required release documentation</div><h3>Project history & decisions</h3><p>This cumulative file records what changed, why the architecture is shaped this way, what remains provisional, and where the current phase stops.</p><div class="help-doc-actions"><a class="btn btn-primary" href="docs/PROJECT_HISTORY_AND_DECISIONS.md" target="_blank">Open project history</a><a class="btn btn-quiet" href="docs/WITNESS_INGESTION_CONTRACT.md" target="_blank">Witness ingestion contract</a></div><div class="guide-note"><b>Release rule</b><span>Every new version must update PROJECT_HISTORY_AND_DECISIONS.md. A release is incomplete without that update.</span></div></div>`
+const svgi=(k,cls)=>'<svg viewBox="0 0 24 24"'+(cls?' class="'+cls+'"':'')+' aria-hidden="true">'+ICON[k]+'</svg>';
+const fmt=(t,o)=>String(t).replace(/\{(\w+)\}/g,(m,k)=>o&&o[k]!==undefined?o[k]:m);
+const qs=o=>Object.entries(o||{}).filter(([k,v])=>v!==undefined&&v!==''&&v!==null).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');
+/* ------------------------------------------------------------ chrome */
+function applyChrome(){
+  document.documentElement.lang=state.lang; document.documentElement.dir=I18N[state.lang]._dir;
+  document.documentElement.classList.toggle('dark',!!state.dark);
+  document.documentElement.style.setProperty('--fs',state.fs+'px');
+  document.title=T('title');
+  $('#bt').textContent=T('title'); $('#bs').textContent=T('subtitle'); $('#foottext').textContent=T('about_footer');
+  $('#nav').innerHTML=VIEWS.map(v=>'<a href="#/'+v+'" class="'+(route.view===v?'on':'')+'" title="'+esc(T('nav_'+v))+'">'+svgi(v)+'<span>'+esc(T('nav_'+v))+'</span></a>').join('');
+  $('#legacybtn').innerHTML=svgi('back','')+'<span>'+esc(T('legacy'))+'</span>';$('#legacybtn').firstChild.setAttribute('style','width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round');
+  $('#langseg').innerHTML=['he','en','ru'].map(l=>'<button data-l="'+l+'" class="'+(state.lang===l?'on':'')+'">'+l.toUpperCase()+'</button>').join('');
+  $$('#langseg button').forEach(b=>b.onclick=()=>{state.lang=b.dataset.l;store.set('lang',state.lang);render();});
+  renderSettings();
 }
-function setupHelpTabs(){$$('[data-help-tab]').forEach(b=>b.onclick=()=>{$$('[data-help-tab]').forEach(x=>x.classList.toggle('active',x===b));$$('[data-help-pane]').forEach(p=>p.classList.toggle('active',p.dataset.helpPane===b.dataset.helpTab))})}
-function openHelpTopic(id){openGuide();setTimeout(()=>{const catalog=$('[data-help-tab="catalog"]');catalog?.click();document.querySelector('#help-'+CSS.escape(id))?.scrollIntoView({block:'start'})},0)}
-function helpButton(id,label='Help'){return `<button class="context-help" type="button" data-help-topic="${esc(id)}" title="${esc(label)}" aria-label="${esc(label)}">i</button>`}
-function wireContextHelp(){$$('[data-help-topic]').forEach(b=>{b.onclick=e=>{e.preventDefault();e.stopPropagation();openHelpTopic(b.dataset.helpTopic)}})}
-function openGuide(){const ov=$('#guideOverlay'),body=$('#guideBody');if(!ov||!body)return;body.innerHTML=guideMarkup(parseRoute().page);setupHelpTabs();ov.classList.add('open');ov.setAttribute('aria-hidden','false');document.documentElement.classList.add('guide-open');setTimeout(()=>$('#guideClose')?.focus(),0)}
-function closeGuide(){const ov=$('#guideOverlay');if(!ov)return;ov.classList.remove('open');ov.setAttribute('aria-hidden','true');document.documentElement.classList.remove('guide-open');$('#guideButton')?.focus()}
-function setupGuide(){const btn=$('#guideButton'),ov=$('#guideOverlay');if(!btn||!ov)return;btn.onclick=openGuide;$('#guideClose').onclick=closeGuide;ov.addEventListener('click',e=>{if(e.target===ov)closeGuide()});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&ov.classList.contains('open'))closeGuide()});}
+function renderSettings(){
+  const el=$('#settings');
+  const chk=(k,label)=>'<label><input type="checkbox" data-k="'+k+'" '+(state[k]?'checked':'')+'> '+esc(T(label))+'</label>';
+  el.innerHTML='<div class="row"><b>'+esc(T('settings'))+'</b></div>'+
+   '<div class="row"><span>'+esc(T('font_size'))+'</span><button class="btn" data-fs="-1">A−</button><button class="btn" data-fs="1">A+</button></div>'+
+   chk('dark','dark')+chk('it','show_italics')+chk('co','show_completions')+chk('nt','show_notes')+chk('diff','diff_on')+chk('caseDiff','show_case')+chk('punct','show_punct')+chk('norm','normalized');
+  $$('input[data-k]',el).forEach(i=>i.onchange=()=>{state[i.dataset.k]=i.checked;store.set(i.dataset.k,i.checked);applyChrome();render(true);});
+  $$('button[data-fs]',el).forEach(b=>b.onclick=()=>{state.fs=Math.max(13,Math.min(32,state.fs+(+b.dataset.fs)*2));store.set('fs',state.fs);applyChrome();});
+}
+$('#setbtn').onclick=e=>{const s=$('#settings');s.hidden=!s.hidden;e.stopPropagation();};
+document.addEventListener('click',e=>{const s=$('#settings');if(!s.hidden&&!s.contains(e.target)&&e.target.id!=='setbtn')s.hidden=true;
+  if(!e.target.closest('.notepop')&&!e.target.closest('sup.nm'))$('#note').hidden=true;});
 
-// ---------- render ----------
-function render(){const R=parseRoute();if($('#guideOverlay')?.classList.contains('open'))$('#guideBody').innerHTML=guideMarkup(R.page);const f={home,edition,synopsis,witnesses,search:searchPage,entities:entitiesPage,distant,research:researchPage,method}[R.page]||home;$$('.nav-v7 a[data-page]').forEach(a=>a.classList.toggle('active',a.dataset.page===R.page));$('#main').innerHTML=f();wireContextHelp()}
-window.addEventListener('hashchange',render);window.addEventListener('DOMContentLoaded',()=>{render();setupGuide()});
+/* ------------------------------------------------------------ tooltip, notes, highlight */
+const tip=$('#tip');
+function showTip(html,x,y){tip.innerHTML=html;tip.hidden=false;const r=tip.getBoundingClientRect();let nx=x+14,ny=y+16;if(nx+r.width>innerWidth-8)nx=x-r.width-14;if(ny+r.height>innerHeight-8)ny=y-r.height-14;tip.style.left=Math.max(4,nx)+'px';tip.style.top=Math.max(4,ny)+'px';}
+function hideTip(){tip.hidden=true;}
+function counterpartsHTML(g){
+  const w=witOf(g); if(!w)return '';
+  let h='<b>'+esc(S[g])+'</b> <span style="opacity:.7">('+esc(wname(w))+')</span>';
+  WIT.forEach(o=>{if(o===w)return;
+    const [pg,tc]=partner(g,w,o);
+    h+='<br>'+esc(T('tip_counter'))+' '+esc(wname(o))+': '+(pg>=0?'<b>'+esc(S[pg])+'</b>'+(tc==='e'?'':' <span style="opacity:.75">· '+esc(T('t_'+tc))+'</span>'):'<span style="opacity:.7">'+esc(T('tip_absent'))+'</span>');});
+  return h;
+}
+document.addEventListener('mouseover',e=>{
+  const w=e.target.closest&&e.target.closest('.w[data-g]');
+  if(w&&F[+w.dataset.g]&ISW&&(route.view!=='words'||true)){const g=+w.dataset.g; if(witOf(g)&&!w.closest('[data-notip]'))showTip(counterpartsHTML(g),e.clientX,e.clientY);}
+  else if(e.target.closest&&e.target.closest('sup.nm')){showTip(esc(T('tip_note')),e.clientX,e.clientY);} 
+  else hideTip();
+});
+document.addEventListener('mousemove',e=>{if(!tip.hidden){const r=tip.getBoundingClientRect();let nx=e.clientX+14,ny=e.clientY+16;if(nx+r.width>innerWidth-8)nx=e.clientX-r.width-14;if(ny+r.height>innerHeight-8)ny=e.clientY-r.height-14;tip.style.left=Math.max(4,nx)+'px';tip.style.top=Math.max(4,ny)+'px';}});
+document.addEventListener('mouseout',e=>{if(!e.relatedTarget)hideTip();});
+document.addEventListener('click',e=>{
+  const n=e.target.closest&&e.target.closest('sup.nm');
+  if(n){const note=NOTES[n.dataset.n];if(note){const el=$('#note');el.innerHTML='<div style="font:12px var(--ui);color:var(--muted);margin-bottom:4px">'+esc(wname(note.w))+' · '+esc(T('pg_ref'))+' '+note.pg+'</div>'+esc(note.text);el.hidden=false;const r=n.getBoundingClientRect();el.style.left=Math.min(innerWidth-500,Math.max(8,r.left))+'px';el.style.top=Math.min(innerHeight-170,r.bottom+6)+'px';}return;}
+  const w=e.target.closest&&e.target.closest('.w[data-g]');
+  if(w){openWordPop(+w.dataset.g,e.clientX,e.clientY);return;}
+  if(!e.target.closest('#wpop'))closeWordPop();
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeWordPop();$('#note').hidden=true;}});
+/* ----- notes / OCR corrections anchored to tokens (kept in the browser, exported by the user) */
+const PIDX=new Map(P.map((p,i)=>[p.id,i]));
+function loadNotes(){return store.get('notes',[]);}
+function saveNotes(a){store.set('notes',a);refreshNoteIdx();}
+function resolveNote(n){const pi=PIDX.get(n.par);if(pi===undefined)return -1;const p=P[pi];const g=p.g0+n.off;if(g<p.g1&&S[g]===n.token)return g;for(let k=p.g0;k<p.g1;k++)if(S[k]===n.token)return k;return -1;}
+function refreshNoteIdx(){NOTEIDX=new Map();loadNotes().forEach(n=>{const g=resolveNote(n);if(g>=0){const x=NOTEIDX.get(g)||new Set();x.add(n.kind);NOTEIDX.set(g,x);}});}
+function ctxWords(g,k){const pi=tokPar[g],p=P[pi];const b=[],a=[];for(let i=g-1;i>=p.g0&&b.length<k;i--)if(F[i]&ISW)b.unshift(S[i]);for(let i=g+1;i<p.g1&&a.length<k;i++)if(F[i]&ISW)a.push(S[i]);return {before:b.join(' '),after:a.join(' ')};}
+function cpLines(g){const w=witOf(g);if(!w)return '';let h='';
+  WIT.forEach(o=>{if(o===w)return;const [pg,tc]=partner(g,w,o);h+='<div><span style="color:'+WCOL[o]+';font:700 11px var(--ui)">'+esc(T(o))+'</span> '+(pg>=0?'<b>'+esc(S[pg])+'</b>'+(tc==='e'?'':' <span class="muted" style="font:11px var(--ui)">· '+esc(T('t_'+tc))+'</span>'):'<span class="muted" style="font:12px var(--ui)">'+esc(T('tip_absent'))+'</span>')+'</div>';});return h;}
+function closeWordPop(){const el=$('#wpop');if(el)el.hidden=true;}
+function openWordPop(g,x,y){
+  hideTip();const el=$('#wpop');const pi=tokPar[g];if(pi<0)return;const p=P[pi];const w=p.w;
+  const mine=loadNotes().filter(n=>resolveNote(n)===g);
+  const isW=!!(F[g]&ISW);
+  let h='<div class="wt">'+esc(S[g])+'</div><div class="pmeta"><span style="color:'+WCOL[w]+'">'+esc(T(w))+'</span><span>¶'+pnum(pi)+'</span><span>'+esc(T('pg_ref'))+' '+p.pg+'</span></div>';
+  if(isW&&!document.querySelector('[data-notip] [data-g="'+g+'"]'))h+='<div class="cp">'+cpLines(g)+'</div>';
+  mine.forEach(n=>{h+='<div style="margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--soft)"><b style="font-size:11px">'+esc(T(n.kind==='ocr'?'note_kind_ocr':'note_kind_note'))+'</b>'+(n.fix?' → <span style="font-family:var(--serif);font-size:15px">'+esc(n.fix)+'</span>':'')+'<div>'+esc(n.text||'')+'</div></div>';});
+  h+='<div class="acts">'+(isW?'<button class="btn sm" id="wp-hl">'+esc(T('hl_cp'))+'</button>':'')+'<button class="btn sm" id="wp-note">'+svgi('notes','').replace('<svg','<svg style="width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8;vertical-align:-2px"')+' '+esc(T('note_add'))+'</button><button class="btn sm" id="wp-ocr">'+esc(T('ocr_add'))+'</button></div><div id="wp-form"></div>';
+  el.innerHTML=h;el.hidden=false;
+  const place=()=>{const r=el.getBoundingClientRect();el.style.left=Math.max(8,Math.min(innerWidth-r.width-8,x-30))+'px';el.style.top=Math.max(8,Math.min(innerHeight-r.height-8,y+14))+'px';};place();
+  const hl=$('#wp-hl');if(hl)hl.onclick=()=>{highlightCounterparts(g);closeWordPop();};
+  const form=kind=>{const f=$('#wp-form');
+    f.innerHTML=(kind==='ocr'?'<input class="txt" id="wf-fix" placeholder="'+esc(T('ocr_ph'))+'" value="'+esc(S[g])+'">':'')+'<textarea id="wf-text" placeholder="'+esc(T('note_ph'))+'"></textarea><div class="acts"><button class="btn sm pri" id="wf-save">'+esc(T('save'))+'</button><button class="btn sm" id="wf-cancel">'+esc(T('cancel'))+'</button></div>';
+    place();
+    $('#wf-cancel').onclick=()=>{f.innerHTML='';place();};
+    $('#wf-save').onclick=()=>{const c=ctxWords(g,3);const a=loadNotes();
+      a.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),kind,par:p.id,off:g-p.g0,token:S[g],w,page:p.pg,before:c.before,after:c.after,text:$('#wf-text').value.trim(),fix:kind==='ocr'?$('#wf-fix').value.trim():'',ts:new Date().toISOString()});
+      saveNotes(a);$$('.w[data-g="'+g+'"]').forEach(x=>x.classList.add(kind==='ocr'?'hasocr':'hasnote'));closeWordPop();};
+    const t=$(kind==='ocr'?'#wf-fix':'#wf-text');if(t)t.focus();};
+  $('#wp-note').onclick=()=>form('note');$('#wp-ocr').onclick=()=>form('ocr');
+}
+function highlightCounterparts(g){
+  $$('.w.hl').forEach(x=>x.classList.remove('hl'));
+  const w=witOf(g); if(!w)return;
+  const set=[g]; WIT.forEach(o=>{if(o!==w){const pg=partner(g,w,o)[0];if(pg>=0)set.push(pg);}});
+  set.forEach(x=>$$('.w[data-g="'+x+'"]').forEach(el=>el.classList.add('hl')));
+}
+
+/* ------------------------------------------------------------ shared UI helpers */
+function sel(id,label,opts,val,extra){return '<label class="ctl"><span>'+esc(label)+'</span><select id="'+id+'" '+(extra||'')+'>'+opts.map(o=>'<option value="'+esc(o[0])+'"'+(String(o[0])===String(val)?' selected':'')+'>'+esc(o[1])+'</option>').join('')+'</select></label>';}
+function witChecks(cols,id){return '<div class="ctl"><span>'+esc(T('columns'))+'</span><div class="chk" id="'+id+'">'+WIT.map(w=>'<label class="'+(cols.includes(w)?'on':'')+'" style="color:'+WCOL[w]+'"><input type="checkbox" value="'+w+'" '+(cols.includes(w)?'checked':'')+'><span class="dot" style="background:'+WCOL[w]+'"></span><span style="color:var(--ink)">'+esc(T(w))+'</span></label>').join('')+'</div></div>';}
+const TYPE_COL={k:'--t-k',o:'--t-o',s:'--t-s',l:'--t-l',r:'--t-r',d:'--t-r',i:'--t-r',m:'--t-m',v:'--t-m',p:'--t-p'};
+function typesPanel(counts){
+  const keys=['k','o','s','l','r','d','i','m','v','p'];
+  return '<details class="hid" id="typesdet"'+(state.typesOpen?' open':'')+'><summary>'+esc(T('types_panel'))+'</summary><div class="inner"><p class="muted" style="margin:0 0 8px">'+esc(T('types_hint'))+'</p><div class="legend">'+
+   keys.map(k=>'<span><span class="sw" style="background:var('+TYPE_COL[k]+')"></span>'+esc(T('t_'+k))+(counts&&counts[k]!==undefined?' <b>'+counts[k]+'</b>':'')+'</span>').join('')+'</div></div></details>';
+}
+function bindTypes(){
+  const d=$('#typesdet'); if(!d)return;
+  $('#main').classList.toggle('types',!!state.typesOpen);
+  d.addEventListener('toggle',()=>{state.typesOpen=d.open;$('#main').classList.toggle('types',d.open);});
+}
+function bindWitChecks(id,cb){
+  const box=$('#'+id); if(!box)return;
+  $$('input',box).forEach(i=>i.onchange=()=>{const v=$$('input:checked',box).map(x=>x.value);cb(v);});
+}
+function unitOptions(w){return unitsOf[w].map(ui=>[ui,unitLabel(ui)+' · '+unitPages(U[ui])]);}
+function navButtons(units,cur,make){
+  const i=units.indexOf(cur);
+  return '<div class="ctl"><span>&nbsp;</span><div style="display:flex;gap:6px"><button class="btn" id="prevu" '+(i<=0?'disabled':'')+'>'+esc(T('prev'))+'</button><button class="btn" id="nextu" '+(i>=units.length-1?'disabled':'')+'>'+esc(T('next'))+'</button></div></div>';
+}
+
+/* ------------------------------------------------------------ VIEW: read & synopsis */
+function viewRead(){
+  const p=route.params; const base=WIT.includes(p.b)?p.b:'B2';
+  let cols=(p.cols||'B2,B3,SH').split(',').filter(w=>WIT.includes(w));
+  if(!cols.includes(base))cols.push(base);
+  cols=[base].concat(WIT.filter(w=>w!==base&&cols.includes(w)));
+  const units=unitsOf[base]; const all=p.u==='all';
+  const cur=all?null:(units.includes(+p.u)?+p.u:units[0]);
+  const gs=groupsForBase(base);
+  const stf=g=>state.diff?status(g,P[tokPar[g]].w,base,cols):'e';
+  const unitHTML=ui=>{
+    const rows=gs.filter(x=>x.unit===ui);
+    const u=U[ui];
+    let h='<section class="unit" id="u'+ui+'"><div class="unithead"><h2>'+esc(unitLabel(ui))+'</h2><span class="sub">'+esc(unitPages(u))+' · '+u.nw+' '+esc(T('words'))+'</span></div>';
+    h+='<div class="cols" style="grid-template-columns:repeat('+cols.length+',minmax(0,1fr))">'+cols.map(w=>'<div class="colhead'+(w===base?' base':'')+'" style="border-color:'+WCOL[w]+'"><span>'+esc(T(w+'f'))+'</span></div>').join('')+'</div>';
+    rows.forEach(r=>{
+      const g=D.G[r.gi]; const bi=WIT.indexOf(base);
+      let badges='';
+      cols.forEach(o=>{if(o===base)return;const nb=g[bi].length,no=g[WIT.indexOf(o)].length;
+        if(nb===0)badges+='<span class="badge">'+esc(T('only_in')+T(o))+'</span>';
+        else if(no===0)badges+='<span class="badge">'+esc(T('no_counterpart'))+': '+esc(T(o))+'</span>';
+        else if(nb!==no)badges+='<span class="badge">'+esc(T(o))+': '+nb+' → '+no+'</span>';});
+      h+='<div class="grow" data-gi="'+r.gi+'" style="grid-template-columns:repeat('+cols.length+',minmax(0,1fr))"><div class="rowbadges">'+badges+'<button class="lnk" data-gi="'+r.gi+'" title="'+esc(T('copy_link'))+'">'+svgi('link','').replace('<svg','<svg style="width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;vertical-align:-2px"')+'</button></div>';
+      cols.forEach(w=>{const arr=g[WIT.indexOf(w)];
+        h+=arr.length?'<div class="cell text">'+arr.map(pi=>paraHTML(pi,{status:stf})).join('')+'</div>':'<div class="cell empty">'+esc(T('no_counterpart'))+'</div>';});
+      h+='</div>';
+    });
+    return h+'</section>';
+  };
+  let h='<div class="viewhead"><h1>'+esc(T('ttl_read'))+'</h1>'+
+    sel('rb',T('base'),WIT.map(w=>[w,T(w+'f')]),base)+
+    sel('rs',T('scope'),[['one',T('one_protocol')],['all',T('whole')]],all?'all':'one')+
+    (all?'':sel('ru',T('protocol'),unitOptions(base),cur)+navButtons(units,cur))+
+    witChecks(cols,'rc')+'<div class="ctl"><span>'+esc(T('quick_compare'))+'</span><div class="quick">'+[['B2','B3'],['B2','SH'],['B3','SH'],['B2','B3','SH']].map(c=>'<a class="btn sm" href="#/read?'+qs({b:c[0],u:'',cols:c.join(',')})+'">'+c.map(w=>esc(T(w))).join(' ⇄ ')+'</a>').join('')+'</div></div></div>';
+  if(!all)h+=stripHTML(units,cur,'read',ui=>({b:base,u:ui,cols:cols.join(',')}));
+  if(base==='SH'||cols.includes('SH'))h+='<p class="help">'+esc(T('sh_note'))+'</p>';
+  h+=typesPanel();
+  h+=all?units.map(unitHTML).join(''):unitHTML(cur);
+  return {html:h,bind(){
+    const mk=(over)=>go('read',Object.assign({b:base,u:all?'all':cur,cols:cols.join(',')},over));
+    $('#rb').onchange=e=>go('read',{b:e.target.value,u:'',cols:cols.join(',')});
+    $('#rs').onchange=e=>mk({u:e.target.value==='all'?'all':units[0]});
+    if(!all){$('#ru').onchange=e=>mk({u:e.target.value});
+      const i=units.indexOf(cur);const pv=$('#prevu'),nx=$('#nextu');
+      if(pv)pv.onclick=()=>{if(i>0)mk({u:units[i-1]});window.scrollTo(0,0);};
+      if(nx)nx.onclick=()=>{if(i<units.length-1)mk({u:units[i+1]});window.scrollTo(0,0);};
+      route.nav={prev:()=>pv&&!pv.disabled&&pv.click(),next:()=>nx&&!nx.disabled&&nx.click()};}
+    bindWitChecks('rc',v=>mk({cols:v.join(',')}));
+    bindTypes();
+    $$('.lnk').forEach(b=>b.onclick=ev=>{ev.stopPropagation();const sec=b.closest('.unit');const u=sec?sec.id.slice(1):cur;const url=location.href.split('#')[0]+'#/read?'+qs({b:base,u,cols:cols.join(','),row:b.dataset.gi});copyText(url,()=>{showTip(esc(T('link_copied')),ev.clientX,ev.clientY);setTimeout(hideTip,1200);});});
+    if(p.row)flashRow('.grow[data-gi="'+p.row+'"]');
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: flow graph (alluvial) */
+function hue(canon){return Math.round(((+canon-1)%27)*360/27);}
+function allocate(nodeY,nodeH,items){ // items: [{id,c,other}] -> {id:[y0,y1]}
+  const tot=items.reduce((a,b)=>a+b.c,0)||1; let y=nodeY; const out={};
+  items.sort((a,b)=>a.other-b.other).forEach(it=>{const h=it.c/tot*nodeH;out[it.id]=[y,y+h];y+=h;});
+  return out;
+}
+function viewFlow(){
+  const colsW=['B3','B2','SH'], W=1000, H=780, gap=6, minh=16, nw=58;
+  const xs={B3:70,B2:471,SH:872};
+  const nodes={}; // unit idx -> {x,y,h,w}
+  colsW.forEach(w=>{
+    const us=unitsOf[w]; const tot=us.reduce((a,ui)=>a+U[ui].nw,0);
+    const k=(H-60-gap*(us.length-1)-minh*us.length)/tot; let y=44;
+    us.forEach(ui=>{const h=minh+U[ui].nw*k;nodes[ui]={x:xs[w],y,h,w:nw};y+=h+gap;});
+  });
+  const links=[]; // {a,b,c,color,left,right}
+  (D.PL['B2|B3']||[]).forEach(([a,b,c])=>links.push({a:b,b:a,c,canon:U[a].canon,l:'B3',r:'B2'})); // left=B3 unit b, right=B2 unit a
+  (D.PL['B2|SH']||[]).forEach(([a,b,c])=>links.push({a,b,c,canon:U[a].canon,l:'B2',r:'SH'}));
+  // allocate segments on each node side
+  const segL={},segR={}; // linkIndex -> [y0,y1] on left node's right edge / on right node's left edge
+  const side={};
+  links.forEach((lk,i)=>{ (side[lk.a+'R']=side[lk.a+'R']||[]).push({id:i,c:lk.c,other:nodes[lk.b].y}); (side[lk.b+'L']=side[lk.b+'L']||[]).push({id:i,c:lk.c,other:nodes[lk.a].y}); });
+  Object.keys(side).forEach(k=>{const ui=+k.slice(0,-1);const s=k.slice(-1);const al=allocate(nodes[ui].y,nodes[ui].h,side[k]);Object.keys(al).forEach(id=>{(s==='R'?segL:segR)[id]=al[id];});});
+  let svg='<svg viewBox="0 0 '+W+' '+H+'" id="flowsvg" style="width:100%;height:auto;max-height:84vh">';
+  colsW.forEach(w=>{svg+='<text x="'+(xs[w]+nw/2)+'" y="20" text-anchor="middle" font-size="15" font-weight="700" style="fill:'+WCOL[w]+'">'+esc(T(w+'f'))+'</text>';
+    if(w==='B3')svg+='<text x="'+(xs[w]+nw/2)+'" y="35" text-anchor="middle" font-size="11" style="fill:var(--muted)">'+esc(T('flow_b3order'))+'</text>';});
+  links.forEach((lk,i)=>{
+    const aN=nodes[lk.a], bN=nodes[lk.b];
+    // link has a (left node) and b (right node) by construction: for B3|B2 left=B3 unit (stored in lk.a), right=B2 unit (lk.b)
+    const x1=aN.x+aN.w, x2=bN.x, ya=segL[i], yb=segR[i]; const xm=(x1+x2)/2;
+    const d='M'+x1+' '+ya[0]+' C'+xm+' '+ya[0]+' '+xm+' '+yb[0]+' '+x2+' '+yb[0]+' L'+x2+' '+yb[1]+' C'+xm+' '+yb[1]+' '+xm+' '+ya[1]+' '+x1+' '+ya[1]+' Z';
+    svg+='<path class="rib" data-a="'+lk.a+'" data-b="'+lk.b+'" data-i="'+i+'" d="'+d+'" style="fill:hsl('+hue(lk.canon)+',62%,52%)"/>';
+  });
+  colsW.forEach(w=>{unitsOf[w].forEach(ui=>{
+    const n=nodes[ui],u=U[ui]; const lab=w==='SH'?u.label.replace(/\.$/,''):String(u.canon);
+    svg+='<g class="node" data-u="'+ui+'" data-w="'+w+'"><rect x="'+n.x+'" y="'+n.y+'" width="'+n.w+'" height="'+n.h+'" rx="4" fill="'+(w==='B2'?'var(--b2)':w==='B3'?'var(--b3)':'var(--sh)')+'"/>'+
+      '<text x="'+(n.x+n.w/2)+'" y="'+(n.y+n.h/2+4)+'" text-anchor="middle" font-size="'+(n.h>=18?12:10)+'" font-weight="700" style="fill:#fff">'+esc(lab)+'</text>';
+    if(w==='B3')svg+='<text x="'+(n.x-6)+'" y="'+(n.y+n.h/2+4)+'" text-anchor="end" font-size="10" style="fill:var(--muted)">№'+u.seq+'</text>';
+    svg+='</g>';});});
+  svg+='</svg>';
+  const h='<div class="viewhead"><h1>'+esc(T('flow_title'))+'</h1></div><p class="help">'+esc(T('flow_help'))+'</p><div class="svgwrap">'+svg+'</div><p class="help" style="margin-top:10px">'+esc(T('sh_note'))+'</p>';
+  return {html:h,bind(){
+    const sv=$('#flowsvg');
+    $$('.node',sv).forEach(n=>{
+      n.onmouseenter=ev=>{sv.classList.add('dim');const ui=n.dataset.u;$$('.rib',sv).forEach(r=>{if(r.dataset.a===ui||r.dataset.b===ui)r.classList.add('on');});
+        const u=U[+ui];showTip('<b>'+esc(unitLabel(+ui))+'</b><br>'+esc(unitPages(u))+' · '+u.nw+' '+esc(T('words')),ev.clientX,ev.clientY);};
+      n.onmouseleave=()=>{sv.classList.remove('dim');$$('.rib.on',sv).forEach(r=>r.classList.remove('on'));hideTip();};
+      n.onclick=()=>go('protocol',{b:n.dataset.w,u:n.dataset.u});
+    });
+    $$('.rib',sv).forEach(r=>{const i=+r.dataset.i,lk=links[i];
+      r.onmouseenter=ev=>{showTip('<b>'+esc(unitLabel(lk.a,true))+'</b> ⇄ <b>'+esc(unitLabel(lk.b,true))+'</b><br>'+lk.c+' '+esc(T('words')),ev.clientX,ev.clientY);};
+      r.onmouseleave=hideTip;
+      r.onclick=()=>go('protocol',{b:'B2',u:(U[lk.a].w==='B2'?lk.a:lk.b)});});
+  }};
+}
+
+/* ------------------------------------------------------------ merge / diff helpers */
+function mergeRange(mm,x0,x1,y0,y1){
+  const sx=mm.m[mm.s], sy=mm.m[mm.s==='a'?'b':'a'];
+  const items=[]; let yp=y0; const used=new Set(), vY=new Set();
+  for(let g=x0;g<x1;g++){ if(F[g]&ISW){const i=g-sx.g0;if(sx.t[i]==='v'){const pg=sx.p[i];if(pg>=y0&&pg<y1)vY.add(pg);}} }
+  const pushY=h=>{
+    if(used.has(h))return;
+    const t=sy.t[h-sy.g0];
+    if(vY.has(h)){items.push({k:'ymv',g:h});return;}
+    if(F[h]&ISW)items.push({k:'y',g:h,t});else if(t==='p')items.push({k:'py',g:h,t});};
+  for(let g=x0;g<x1;g++){
+    const i=g-sx.g0;
+    if(F[g]&ISW){
+      const pg=sx.p[i],tc=sx.t[i];
+      if(tc==='v'&&pg>=y0&&pg<y1){used.add(pg);items.push({k:'pair',gx:g,gy:pg,t:'v'});}
+      else if(pg>=y0&&pg<y1&&'ekoslm'.indexOf(tc)>=0){
+        if(pg>=yp){for(let h=yp;h<pg;h++)pushY(h);yp=pg+1;}
+        used.add(pg);items.push({k:'pair',gx:g,gy:pg,t:tc});
+      }else items.push({k:'x',g,t:tc});
+    }else items.push({k:'px',g,t:sx.t[i]});
+  }
+  for(let h=yp;h<y1;h++)pushY(h);
+  return items;
+}
+function renderMerged(items,withBreaks){
+  let h=''; const sp=g=>((F[g]&SPB)?' ':''); let lastX=-1;
+  items.forEach(it=>{
+    if(withBreaks){const gx=it.k==='pair'?it.gx:(it.k==='x'||it.k==='px'?it.g:-1);if(gx>=0&&tokPar[gx]!==lastX){h+=(lastX===-1?'':'</p><p style="margin:.7em 0 0">')+'<span class="pnum">¶'+pnum(tokPar[gx])+'</span> ';lastX=tokPar[gx];}}
+    if(it.k==='pair'){
+      const gx=it.gx,gy=it.gy;
+      if(it.t==='e'||((it.t==='k'||it.t==='o')&&!state.caseDiff))h+=tokHTML(gx,'');
+      else if(it.t==='k'||it.t==='o')h+=tokHTML(gx,'df',' data-t="'+it.t+'" title="'+esc(S[gy])+'"');
+      else if(it.t==='m'||it.t==='v')h+=sp(gx)+'<span class="w mv" data-t="'+it.t+'" title="'+esc(T('t_'+it.t))+'">'+esc(tok(gx))+'</span>';
+      else h+=sp(gx)+'<span class="chg"><del data-t="'+it.t+'">'+esc(tok(gx))+'</del> <ins data-t="'+it.t+'">'+esc(tok(gy))+'</ins></span>';
+    }else if(it.k==='x')h+=sp(it.g)+'<del data-t="'+(it.t==='r'?'r':'d')+'">'+esc(tok(it.g))+'</del>';
+    else if(it.k==='y')h+=sp(it.g)+'<ins data-t="'+(it.t==='r'?'r':'i')+'">'+esc(tok(it.g))+'</ins>';
+    else if(it.k==='px')h+=(it.t==='p'&&state.punct)?sp(it.g)+'<del data-t="p">'+esc(S[it.g])+'</del>':tokHTML(it.g,'');
+    else if(it.k==='py'){if(state.punct)h+='<ins data-t="p">'+esc(S[it.g])+'</ins>';}
+    else if(it.k==='ymv')h+=sp(it.g)+'<span class="w mv mvto" data-t="v" title="'+esc(T('t_v'))+' (⇢)">'+esc(tok(it.g))+'</span>';
+  });
+  return h;
+}
+function countItems(items){
+  const c={e:0,k:0,o:0,s:0,l:0,r:0,d:0,i:0,m:0,v:0,p:0};
+  items.forEach(it=>{
+    if(it.k==='pair')c[it.t]++;
+    else if(it.k==='x')c[it.t==='r'?'r':'d']++;
+    else if(it.k==='y')c[it.t==='r'?'r':'i']++;
+    else if((it.k==='px'||it.k==='py')&&it.t==='p')c.p++;
+  });
+  return c;
+}
+function addCounts(a,b){Object.keys(b).forEach(k=>{a[k]=(a[k]||0)+b[k];});return a;}
+const TYPE_NAME={d:'omission',i:'addition',r:'phrase replacement',l:'word substitution',s:'spelling/form variant',m:'reordering',v:'moved passage',k:'case',o:'orthography',p:'punctuation'};
+function changeBlocks(items,meta){
+  const rows=[]; let cur=null,startIdx=-1;
+  const isEq=it=>it.k==='pair'&&(it.t==='e'||((it.t==='k'||it.t==='o')&&!state.caseDiff));
+  const close=endIdx=>{
+    if(!cur)return;
+    const xs=cur.x.join(' '),ys=cur.y.join(' '),ty=cur.ty;
+    const code=!ys?'d':!xs?'i':(ty.has('v')?'v':ty.has('r')?'r':ty.has('l')?'l':ty.has('s')?'s':ty.has('m')?'m':ty.has('k')?'k':ty.has('o')?'o':'p');
+    const before=[],after=[];
+    for(let j=startIdx-1;j>=0&&before.length<4&&startIdx-j<16;j--){const it=items[j];if(isEq(it))before.unshift(S[it.gx]);}
+    for(let j=endIdx;j<items.length&&after.length<4&&j-endIdx<16;j++){const it=items[j];if(isEq(it))after.push(S[it.gx]);}
+    rows.push(Object.assign({code,type:TYPE_NAME[code],A:xs,B:ys,before:before.join(' '),after:after.join(' ')},meta));cur=null;
+  };
+  const open=i=>{if(!cur){cur={x:[],y:[],ty:new Set()};startIdx=i;}};
+  items.forEach((it,i)=>{
+    if(it.k==='pair'){
+      if(isEq(it)){close(i);return;}
+      open(i);cur.x.push(S[it.gx]);cur.y.push(S[it.gy]);cur.ty.add(it.t);
+    }else if(it.k==='x'){open(i);cur.x.push(S[it.g]);cur.ty.add(it.t);}
+    else if(it.k==='y'){open(i);cur.y.push(S[it.g]);cur.ty.add(it.t);}
+    else if((it.k==='px'||it.k==='py')&&it.t==='p'&&state.punct){open(i);(it.k==='px'?cur.x:cur.y).push(S[it.g]);cur.ty.add('p');}
+  });
+  close(items.length);return rows;
+}
+function downloadCSV(name,rows){
+  const cols=Object.keys(rows[0]||{});
+  const q=v=>'"'+String(v===undefined?'':v).replace(/"/g,'""')+'"';
+  const txt='\ufeff'+[cols.map(q).join(',')].concat(rows.map(r=>cols.map(c=>q(r[c])).join(','))).join('\r\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'text/csv;charset=utf-8'}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);
+}
+function edgesBetween(x,y){ // returns [[pa(x),pb(y),c,kind]]
+  const k=x+'|'+y; if(D.EK[k])return D.EK[k];
+  const k2=y+'|'+x; if(D.EK[k2])return D.EK[k2].map(e=>[e[1],e[0],e[2],e[3]]);
+  return [];
+}
+/* ------------------------------------------------------------ VIEW: paragraphs inside a protocol */
+const EDGE_COL={same:'#7c93a8',split:'#e08a1e',merge:'#8e5bd6',regroup:'#d0453b',moved:'#00a39b'};
+function viewProtocol(){
+  const p=route.params; const base=WIT.includes(p.b)?p.b:'B2';
+  const units=unitsOf[base]; const cur=units.includes(+p.u)?+p.u:units[0];
+  let cols=(p.cols||'B3,B2,SH').split(',').filter(w=>WIT.includes(w)); if(cols.length<2)cols=['B3','B2','SH'];
+  cols=['B3','B2','SH'].filter(w=>cols.includes(w));
+  const gs=groupsForBase(base).filter(x=>x.unit===cur).map(x=>x.gi);
+  const sets={};
+  cols.forEach(w=>{const wi=WIT.indexOf(w);const s=new Set();gs.forEach(gi=>D.G[gi][wi].forEach(pi=>s.add(pi)));sets[w]=Array.from(s).sort((a,b)=>a-b);});
+  const W=1000,H=720,gap=6,minh=22,bw=170,top=34;
+  const pos={}; // paragraph idx -> {x,y,h,w}
+  const nc=cols.length;
+  cols.forEach((w,ci)=>{
+    const arr=sets[w]; const tot=arr.reduce((a,pi)=>a+P[pi].nw,0)||1;
+    let k=(H-top-gap*Math.max(0,arr.length-1)-minh*arr.length)/tot; k=Math.max(0.2,Math.min(k,2.4));
+    const x=nc===1?0:ci*(W-bw)/(nc-1); let y=top;
+    arr.forEach(pi=>{const h=minh+P[pi].nw*k;pos[pi]={x,y,h,w:bw,wi:w};y+=h+gap;});
+  });
+  const edges=[]; // {a,b,c,kind}
+  for(let i=0;i+1<nc;i++){const x=cols[i],y=cols[i+1];
+    edgesBetween(x,y).forEach(e=>{if(pos[e[0]]&&pos[e[1]]&&pos[e[0]].wi===x&&pos[e[1]].wi===y)edges.push({a:e[0],b:e[1],c:e[2],kind:e[3]});});}
+  const sideItems={};
+  edges.forEach((e,i)=>{(sideItems[e.a+'R']=sideItems[e.a+'R']||[]).push({id:i,c:e.c,other:pos[e.b].y});(sideItems[e.b+'L']=sideItems[e.b+'L']||[]).push({id:i,c:e.c,other:pos[e.a].y});});
+  const segL={},segR={};
+  Object.keys(sideItems).forEach(k=>{const pi=+k.slice(0,-1),s=k.slice(-1);const al=allocate(pos[pi].y,pos[pi].h,sideItems[k]);Object.keys(al).forEach(id=>{(s==='R'?segL:segR)[id]=al[id];});});
+  const touched=new Set();edges.forEach(e=>{touched.add(e.a);touched.add(e.b);});
+  let svg='<svg viewBox="0 0 '+W+' '+(Math.max.apply(null,Object.values(pos).map(b=>b.y+b.h).concat([200]))+16)+'" id="psvg" style="width:100%;height:auto">';
+  cols.forEach((w,ci)=>{const x=nc===1?0:ci*(W-bw)/(nc-1);svg+='<text x="'+(x+bw/2)+'" y="18" text-anchor="middle" font-size="14" font-weight="700" style="fill:'+WCOL[w]+'">'+esc(T(w+'f'))+'</text>';});
+  edges.forEach((e,i)=>{const a=pos[e.a],b=pos[e.b];const x1=a.x+a.w,x2=b.x,xm=(x1+x2)/2,ya=segL[i],yb=segR[i];
+    svg+='<path class="rib" data-i="'+i+'" d="M'+x1+' '+ya[0]+' C'+xm+' '+ya[0]+' '+xm+' '+yb[0]+' '+x2+' '+yb[0]+' L'+x2+' '+yb[1]+' C'+xm+' '+yb[1]+' '+xm+' '+ya[1]+' '+x1+' '+ya[1]+' Z" style="fill:'+EDGE_COL[e.kind]+'"/>';});
+  Object.keys(pos).forEach(k=>{const b=pos[k],pa=P[+k];
+    svg+='<g class="node" data-p="'+k+'"><rect x="'+b.x+'" y="'+b.y+'" width="'+b.w+'" height="'+b.h+'" rx="6" fill="'+(b.wi==='B2'?'var(--b2)':b.wi==='B3'?'var(--b3)':'var(--sh)')+'" '+(touched.has(+k)?'':'stroke-dasharray="5 3" fill-opacity=".45" stroke="var(--ink)"')+'/>'+
+     '<text x="'+(b.x+8)+'" y="'+(b.y+15)+'" font-size="11" font-weight="700" style="fill:#fff">¶'+pnum(+k)+' · '+pa.nw+'</text>'+(b.h>36?'<text x="'+(b.x+8)+'" y="'+(b.y+29)+'" font-size="10" style="fill:#fff;opacity:.85">'+esc(T('pg_ref'))+' '+pa.pg+'</text>':'')+'</g>';});
+  svg+='</svg>';
+  const kc={};edges.forEach(e=>{kc[e.kind]=(kc[e.kind]||0)+1;});
+  const untouched=Object.keys(pos).filter(k=>!touched.has(+k)).length;
+  let h='<div class="viewhead"><h1>'+esc(T('proto_title'))+'</h1>'+sel('pb',T('base'),WIT.map(w=>[w,T(w+'f')]),base)+sel('pu',T('protocol'),unitOptions(base),cur)+navButtons(units,cur)+witChecks(cols,'pc')+
+    '<div class="ctl"><span>&nbsp;</span><a class="btn" href="#/read?b='+base+'&u='+cur+'">'+esc(T('open_syn'))+'</a></div></div><p class="help">'+esc(T('proto_help'))+'</p>';
+  h+=stripHTML(units,cur,'protocol',ui=>({b:base,u:ui,cols:cols.join(',')}));
+  h+='<div class="legend" style="margin-bottom:10px">'+['same','split','merge','regroup','moved'].map(k=>'<span><span class="sw" style="background:'+EDGE_COL[k]+'"></span>'+esc(T('k_'+k))+' <b>'+(kc[k]||0)+'</b></span>').join('')+'<span><span class="sw" style="background:transparent;border:1px dashed var(--ink)"></span>'+esc(T('k_only'))+' <b>'+untouched+'</b></span></div>';
+  h+='<div class="svgwrap">'+svg+'</div><div id="ppanel" class="panel text" style="display:none"></div>'+typesPanel();
+  return {html:h,bind(){
+    const mk=o=>go('protocol',Object.assign({b:base,u:cur,cols:cols.join(',')},o));
+    $('#pb').onchange=e=>go('protocol',{b:e.target.value,u:'',cols:cols.join(',')});
+    $('#pu').onchange=e=>mk({u:e.target.value});
+    const i=units.indexOf(cur),pv=$('#prevu'),nx=$('#nextu');
+    if(pv)pv.onclick=()=>{if(i>0)mk({u:units[i-1]});};if(nx)nx.onclick=()=>{if(i<units.length-1)mk({u:units[i+1]});};
+    route.nav={prev:()=>pv&&!pv.disabled&&pv.click(),next:()=>nx&&!nx.disabled&&nx.click()};
+    bindWitChecks('pc',v=>mk({cols:v.join(',')}));bindTypes();
+    const panel=$('#ppanel'),sv=$('#psvg');
+    $$('.rib',sv).forEach(r=>{const e=edges[+r.dataset.i];
+      r.onmouseenter=ev=>showTip('<b>'+esc(T('k_'+e.kind))+'</b> · '+e.c+' '+esc(T('words')),ev.clientX,ev.clientY);r.onmouseleave=hideTip;
+      r.onclick=()=>{const pa=P[e.a],pb=P[e.b];const mm=getMap(pa.w,pb.w);const items=mergeRange(mm,pa.g0,pa.g1,pb.g0,pb.g1);const c=countItems(items);
+        panel.style.display='block';panel.innerHTML='<div class="pmeta"><span>'+esc(T(pa.w))+' ¶'+pnum(e.a)+'</span><span>⇄</span><span>'+esc(T(pb.w))+' ¶'+pnum(e.b)+'</span><span>'+esc(T('k_'+e.kind))+'</span></div><div data-notip="1">'+renderMerged(items)+'</div><div class="pmeta" style="margin-top:6px"><span>'+esc(T('identical'))+': '+(c.e+c.k+c.o)+'</span><span>'+esc(T('replaced'))+': '+(c.s+c.l+c.r)+'</span><span>'+esc(T('omitted'))+': '+c.d+'</span><span>'+esc(T('added'))+': '+c.i+'</span></div>';panel.scrollIntoView({block:'nearest'});};});
+    $$('.node',sv).forEach(n=>{n.onclick=()=>{const pi=+n.dataset.p;panel.style.display='block';panel.innerHTML=paraHTML(pi,{status:()=>'e'});panel.scrollIntoView({block:'nearest'});};});
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: word changes */
+function viewWords(){
+  const p=route.params;
+  const A=WIT.includes(p.a)?p.a:'B2'; let B=WIT.includes(p.b)?p.b:(A==='B2'?'B3':'B2'); if(A===B)B=WIT.find(w=>w!==A);
+  const intro=p.s==='intro'; const units=unitsOf[A];
+  const cur=units.includes(+p.s)?+p.s:units[0];
+  const ix=IKEYS.includes(p.x)?p.x:'SHI1'; let iy=IKEYS.includes(p.y)?p.y:'SHI2'; const ixx=ix; if(iy===ixx)iy=IKEYS.find(k=>k!==ixx);
+  const totals={}; let csvRows=[]; let body='';
+  if(!intro){
+    const mm=getMap(A,B), ai=WIT.indexOf(A), bi=WIT.indexOf(B);
+    const rows=groupsForBase(A).filter(x=>x.unit===cur);
+    rows.forEach(r=>{
+      const g=D.G[r.gi],pa=g[ai],pb=g[bi];
+      body+='<div class="panel" data-gi="'+r.gi+'" style="padding:10px 14px">';
+      if(pa.length&&pb.length){
+        const items=mergeRange(mm,P[pa[0]].g0,P[pa[pa.length-1]].g1,P[pb[0]].g0,P[pb[pb.length-1]].g1);
+        const c=countItems(items);addCounts(totals,c);
+        csvRows=csvRows.concat(changeBlocks(items,{pair:A+' vs '+B,unit:unitLabel(cur),A_paragraphs:pa.map(i=>P[i].id).join(' '),B_paragraphs:pb.map(i=>P[i].id).join(' '),A_page:P[pa[0]].pg,B_page:P[pb[0]].pg}));
+        body+='<div class="pmeta"><span style="color:'+WCOL[A]+'">'+esc(T(A))+' '+pa.map(i=>'¶'+pnum(i)).join('+')+' · '+esc(T('pg_ref'))+' '+P[pa[0]].pg+'</span><span>⇄</span><span style="color:'+WCOL[B]+'">'+esc(T(B))+' '+pb.map(i=>'¶'+pnum(i)).join('+')+' · '+esc(T('pg_ref'))+' '+P[pb[0]].pg+'</span><span>'+esc(T('identical'))+': '+(c.e+c.k+c.o)+'</span><span>'+esc(T('changes'))+': '+(c.s+c.l+c.r+c.d+c.i+c.m)+'</span></div><div class="text" data-notip="1"><p style="margin:0">'+renderMerged(items,true)+'</p></div>';
+      }else{
+        const only=pa.length?A:B,arr=pa.length?pa:pb;
+        body+='<div class="pmeta"><span class="badge">'+esc(T('only_in')+T(only))+'</span></div><div class="text" data-notip="1">'+arr.map(i=>paraHTML(i,{nometa:1})).join('')+'</div>';
+      }
+      body+='</div>';
+    });
+  }else{
+    const mm=getIMap(ix,iy);
+    const rx=D.REG[ix],ry=D.REG[iy];
+    const items=mm?mergeRange(mm,rx[0],rx[1],ry[0],ry[1]):[];
+    // paragraph breaks
+    let out='',lastX=-1,lastY=-1;
+    items.forEach((it,k)=>{
+      const g=it.k==='pair'?it.gx:it.g; const isY=(it.k==='y'||it.k==='py');
+      const pi=tokPar[g];
+      if(!isY&&pi!==lastX){if(lastX!==-1)out+='<br><br>';lastX=pi;}
+      else if(isY&&pi!==lastY){lastY=pi;}
+      out+=renderMerged([it]);
+    });
+    addCounts(totals,countItems(items));
+    csvRows=changeBlocks(items,{pair:ix+' vs '+iy,unit:'introductions'});
+    body='<div class="panel"><div class="text" data-notip="1">'+out+'</div></div>';
+  }
+  const tc=totals; const ident=(tc.e||0)+(tc.k||0)+(tc.o||0);
+  let h='<div class="viewhead"><h1>'+esc(T('words_title'))+'</h1>'+sel('wa',T('pair_a'),WIT.map(w=>[w,T(w+'f')]),A,intro?'disabled':'')+sel('wb',T('pair_b'),WIT.filter(w=>w!==A).map(w=>[w,T(w+'f')]),B,intro?'disabled':'')+
+    sel('ws',T('scope'),unitOptions(A).concat([['intro',T('intros')]]),intro?'intro':cur);
+  if(intro)h+=sel('wx',T('pair_a'),IKEYS.map(k=>[k,T('intro_'+k)]),ix)+sel('wy',T('pair_b'),IKEYS.filter(k=>k!==ix).map(k=>[k,T('intro_'+k)]),iy);
+  else h+=navButtons(units,cur);
+  h+='<div class="ctl"><span>&nbsp;</span><div style="display:flex;gap:6px"><button class="btn" id="csvb">'+esc(T('export_diff'))+'</button><button class="btn" id="prb">'+esc(T('print'))+'</button></div></div></div>';
+  h+='<div class="panel" style="display:flex;gap:22px;flex-wrap:wrap"><span>'+esc(T('identical'))+': <b>'+ident+'</b></span><span>'+esc(T('replaced'))+': <b>'+((tc.s||0)+(tc.l||0)+(tc.r||0))+'</b></span><span>'+esc(T('omitted'))+': <b>'+(tc.d||0)+'</b></span><span>'+esc(T('added'))+': <b>'+(tc.i||0)+'</b></span><span>'+esc(T('t_m'))+': <b>'+(tc.m||0)+'</b></span><span>'+esc(T('t_v'))+': <b>'+(tc.v||0)+'</b></span><span>'+esc(T('t_p'))+': <b>'+(tc.p||0)+'</b></span></div>';
+  if(!intro)h+=stripHTML(units,cur,'words',ui=>({a:A,b:B,s:ui}));
+  h+=typesPanel(tc);
+  h+=body;
+  return {html:h,bind(){
+    const mk=o=>go('words',Object.assign({a:A,b:B,s:intro?'intro':cur,x:ix,y:iy},o));
+    $('#wa').onchange=e=>{const a=e.target.value;mk({a,b:a===B?WIT.find(w=>w!==a):B,s:''});};
+    $('#wb').onchange=e=>mk({b:e.target.value});
+    $('#ws').onchange=e=>mk({s:e.target.value});
+    if(intro){$('#wx').onchange=e=>mk({x:e.target.value});$('#wy').onchange=e=>mk({y:e.target.value});}
+    else{const i=units.indexOf(cur),pv=$('#prevu'),nx=$('#nextu');if(pv)pv.onclick=()=>{if(i>0)mk({s:units[i-1]});};if(nx)nx.onclick=()=>{if(i<units.length-1)mk({s:units[i+1]});};
+      route.nav={prev:()=>pv&&!pv.disabled&&pv.click(),next:()=>nx&&!nx.disabled&&nx.click()};}
+    $('#csvb').onclick=()=>downloadCSV('differences_'+(intro?ix+'_'+iy:A+'_'+B+'_'+cur)+'.csv',csvRows.length?csvRows:[{note:'no differences'}]);
+    $('#prb').onclick=()=>window.print();
+    bindTypes();
+    if(p.row)flashRow('.panel[data-gi="'+p.row+'"]');
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: search */
+const _sidx={};
+function sidx(w){if(_sidx[w])return _sidx[w];const r=D.REG[w+'P'];const gl=[];for(let g=r[0];g<r[1];g++)if(F[g]&ISW)gl.push(g);return (_sidx[w]=gl);}
+function normWord(s){s=s.toLowerCase().replace(/ѣ/g,'е').replace(/і/g,'и').replace(/ѳ/g,'ф').replace(/ѵ/g,'и');return s.replace(/([бвгджзйклмнпрстфхцчшщ])ъ$/,'$1');}
+function mkRe(q,mode){const src=(mode==='exact'?q.toLowerCase():normWord(q)).replace(/[.+?^${}()|[\]\\]/g,'\\$&').replace(/\*/g,'.*');return new RegExp('^'+src+'$');}
+function runSearch(q,mode){
+  const words=q.trim().split(/\s+/).filter(Boolean); if(!words.length)return null;
+  const res={}; const res0=words.map(w=>mkRe(w,mode));
+  WIT.forEach(w=>{
+    const gl=sidx(w); const hits=[];
+    for(let i=0;i+words.length<=gl.length;i++){
+      let ok=true;
+      for(let j=0;j<words.length;j++){const g=gl[i+j];const v=mode==='exact'?S[g].toLowerCase():N[g];if(!res0[j].test(v)){ok=false;break;}}
+      if(ok){hits.push(gl.slice(i,i+words.length));}
+    }
+    res[w]=hits;
+  });
+  return res;
+}
+function topCounts(map,n){return Array.from(map.entries()).sort((a,b)=>b[1]-a[1]).slice(0,n);}
+function viewSearch(){
+  const p=route.params; const q=p.q||''; const mode=p.m==='exact'?'exact':'norm';
+  let h='<div class="viewhead"><h1>'+esc(T('search_title'))+'</h1><form id="sf" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap"><label class="ctl"><span>&nbsp;</span><input type="search" id="sq" value="'+esc(q)+'" placeholder="'+esc(T('search_ph'))+'" style="min-width:300px;font-family:\'PT Serif\',serif;font-size:17px;direction:ltr" autocomplete="off"></label>'+
+    sel('sm',T('scope'),[['norm',T('mode_norm')],['exact',T('mode_exact')]],mode)+'<label class="ctl"><span>&nbsp;</span><button class="btn pri" type="submit">'+esc(T('go'))+'</button></label></form><div class="keypad" id="kp" style="flex-basis:100%" title="'+esc(T('keypad'))+'">'+['ѣ','і','ѳ','ѵ','ъ','ь','ё','й','*'].map(c=>'<button type="button" data-c="'+c+'">'+c+'</button>').join('')+'</div></div>';
+  let post=null;
+  if(q.trim()){
+    const res=runSearch(q,mode); const total=WIT.reduce((a,w)=>a+res[w].length,0);
+    if(!total){h+='<p class="help">'+esc(T('no_results'))+'</p>';}
+    else{
+      // groups with hits
+      const hitSet={B2:new Set(),B3:new Set(),SH:new Set()},hit2={B2:new Set(),B3:new Set(),SH:new Set()};
+      const gset=new Set();
+      WIT.forEach(w=>res[w].forEach(ph=>ph.forEach(g=>{hitSet[w].add(g);const gi=paraGroup[tokPar[g]];if(gi>=0)gset.add(gi);})));
+      WIT.forEach(w=>res[w].forEach(ph=>ph.forEach(g=>{WIT.forEach(o=>{if(o===w)return;const pg=partner(g,w,o)[0];if(pg>=0&&!hitSet[o].has(pg))hit2[o].add(pg);});})));
+      WIT.forEach(w=>hit2[w].forEach(g=>{const gi=paraGroup[tokPar[g]];if(gi>=0)gset.add(gi);}));
+      const gl=Array.from(gset).sort((a,b)=>a-b);
+      // summary table
+      h+='<div class="panel"><table class="t"><tr><th class="l">'+esc(T('hits'))+'</th>'+WIT.map(w=>'<th style="color:'+WCOL[w]+'">'+esc(T(w))+'</th>').join('')+'</tr><tr><td class="l">'+esc(T('hits'))+'</td>'+WIT.map(w=>'<td><b>'+res[w].length+'</b></td>').join('')+'</tr><tr><td class="l">'+esc(T('forms'))+'</td>'+
+        WIT.map(w=>{const m=new Map();res[w].forEach(ph=>{const f=ph.map(g=>S[g]).join(' ');m.set(f,(m.get(f)||0)+1);});return '<td class="text" style="text-align:start;vertical-align:top">'+topCounts(m,8).map(([f,c])=>esc(f)+' <span class="muted">×'+c+'</span>').join('<br>')+'</td>';}).join('')+'</tr></table></div>';
+      // counterparts
+      let cp='';
+      WIT.forEach(w=>{if(!res[w].length)return;WIT.forEach(o=>{if(o===w)return;const m=new Map();res[w].forEach(ph=>{const pg=partner(ph[0],w,o)[0];const f=pg>=0?S[pg]:T('none');m.set(f,(m.get(f)||0)+1);});
+        cp+='<tr><td class="l" style="color:'+WCOL[w]+'">'+esc(T(w))+' → <span style="color:'+WCOL[o]+'">'+esc(T(o))+'</span></td><td class="text" style="text-align:start">'+topCounts(m,10).map(([f,c])=>esc(f)+' <span class="muted">×'+c+'</span>').join(' &nbsp; ')+'</td></tr>';});});
+      h+='<details class="hid" open><summary>'+esc(T('counterparts'))+'</summary><div class="inner"><table class="t">'+cp+'</table></div></details>';
+      // rows
+      const LIM=30, shown=gl.slice(0,LIM);
+      h+='<h2>'+esc(T('groups_found'))+' <span class="muted">('+gl.length+')</span></h2><div id="srows">';
+      const rowHTML=gi=>{
+        const g=D.G[gi]; const first=g.find(a=>a.length);const ui=P[first[0]].u;
+        let r='<div class="grow" style="grid-template-columns:repeat(3,minmax(0,1fr))"><div class="rowbadges">'+esc(unitLabel(ui))+'</div>';
+        WIT.forEach((w,wi)=>{const arr=g[wi];r+=arr.length?'<div class="cell text">'+arr.map(pi=>paraHTML(pi,{hit:hitSet[w],hit2:hit2[w]})).join('')+'</div>':'<div class="cell empty">'+esc(T('no_counterpart'))+'</div>';});
+        return r+'</div>';};
+      h+=shown.map(rowHTML).join('')+'</div>';
+      if(gl.length>LIM)h+='<p><button class="btn" id="smore">'+esc(T('show_more'))+'</button></p>';
+      // concordance (closed)
+      let kw='';
+      WIT.forEach(w=>{const gl2=sidx(w);const pos=new Map();gl2.forEach((g,i)=>pos.set(g,i));
+        kw+='<h3 style="color:'+WCOL[w]+'">'+esc(T(w))+'</h3><div class="kwic">';
+        res[w].slice(0,150).forEach(ph=>{const i=pos.get(ph[0]);const L=gl2.slice(Math.max(0,i-6),i).map(g=>S[g]).join(' '),R=gl2.slice(i+ph.length,i+ph.length+6).map(g=>S[g]).join(' ');
+          const ui=P[tokPar[ph[0]]].u;kw+='<div><a href="#/read?b='+w+'&u='+ui+'" style="color:var(--muted);text-decoration:none;font:11px system-ui">'+esc(unitLabel(ui,true))+'</a> &nbsp; <span class="c">'+esc(L)+'</span> <mark>'+esc(ph.map(g=>S[g]).join(' '))+'</mark> <span class="c">'+esc(R)+'</span></div>';});
+        kw+='</div>';});
+      h+='<details class="hid"><summary>'+esc(T('kwic'))+'</summary><div class="inner">'+kw+'</div></details>';
+      // frequency (closed)
+      let fr='';
+      WIT.forEach(w=>{const m=new Map();res[w].forEach(ph=>{const ui=P[tokPar[ph[0]]].u;m.set(ui,(m.get(ui)||0)+1);});const mx=Math.max.apply(null,Array.from(m.values()).concat([1]));
+        fr+='<h3 style="color:'+WCOL[w]+'">'+esc(T(w))+'</h3><table class="t">'+unitsOf[w].filter(ui=>m.has(ui)).map(ui=>'<tr><td class="l">'+esc(unitLabel(ui,true))+'</td><td style="width:60%;text-align:start"><span class="bar" style="width:'+Math.round(m.get(ui)/mx*100)+'%;background:'+WCOL[w]+'"></span> '+m.get(ui)+'</td></tr>').join('')+'</table>';});
+      h+='<details class="hid"><summary>'+esc(T('freq'))+'</summary><div class="inner">'+fr+'</div></details>';
+      post=()=>{const mb=$('#smore');if(mb){let n=LIM;mb.onclick=()=>{const nx=gl.slice(n,n+LIM);$('#srows').insertAdjacentHTML('beforeend',nx.map(rowHTML).join(''));n+=LIM;if(n>=gl.length)mb.remove();};}};
+    }
+  }
+  return {html:h,bind(){
+    $('#sf').onsubmit=e=>{e.preventDefault();go('search',{q:$('#sq').value,m:$('#sm').value});};
+    $('#sm').onchange=()=>{if($('#sq').value.trim())go('search',{q:$('#sq').value,m:$('#sm').value});};
+    $$('#kp button').forEach(b=>b.onclick=()=>{const i=$('#sq');const st=i.selectionStart==null?i.value.length:i.selectionStart,en=i.selectionEnd==null?st:i.selectionEnd;i.value=i.value.slice(0,st)+b.dataset.c+i.value.slice(en);i.focus();i.setSelectionRange(st+1,st+1);});
+    const i=$('#sq');if(!q)i.focus();
+    if(post)post();
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: similarity map */
+const KEYS_ALL=['e','k','o','s','l','m','v','r','d','i'];
+function unitStats(R,O,ui){
+  const key=D.ST[R+'|'+O]?R+'|'+O:O+'|'+R; const arr=D.ST[key]||[]; const e=arr.find(x=>x[0]===ui);return e?e[1]:null;
+}
+function viewMap(){
+  const p=route.params; const R=WIT.includes(p.r)?p.r:'B2'; const others=WIT.filter(w=>w!==R);
+  const cell=(ui,O)=>{const c=unitStats(R,O,ui);if(!c)return '<td>—</td>';const tot=KEYS_ALL.reduce((a,k)=>a+(c[k]||0),0)||1;const id=((c.e||0)+(c.k||0)+(c.o||0)+(c.v||0))/tot;const pct=Math.round(id*100);
+    return '<td class="heat" data-u="'+ui+'" data-o="'+O+'" style="background:color-mix(in srgb,var(--accent) '+pct+'%,var(--panel));color:'+(pct>55?'var(--accent-ink)':'var(--ink)')+'">'+pct+'%</td>';};
+  let h='<div class="viewhead"><h1>'+esc(T('map_title'))+'</h1>'+sel('mr',T('rows_by'),WIT.map(w=>[w,T(w+'f')]),R)+'</div><p class="help">'+esc(T('map_help'))+'</p>';
+  h+='<div class="panel"><table class="t"><tr><th class="l">'+esc(T('protocol'))+'</th><th>'+esc(T('words'))+'</th>'+others.map(o=>'<th style="color:'+WCOL[o]+'">'+esc(T('identical'))+' · '+esc(T(o))+'</th>').join('')+'</tr>'+
+    unitsOf[R].map(ui=>'<tr><td class="l">'+esc(unitLabel(ui))+'</td><td>'+U[ui].nw+'</td>'+others.map(o=>cell(ui,o)).join('')+'</tr>').join('')+'</table></div>';
+  let cs='';
+  others.forEach(o=>{cs+='<h3 style="color:'+WCOL[o]+'">'+esc(T(R))+' ⇄ '+esc(T(o))+'</h3><table class="t"><tr><th class="l">'+esc(T('protocol'))+'</th>'+['k','o','s','l','r','d','i','m','v'].map(k=>'<th>'+esc(T('t_'+k))+'</th>').join('')+'</tr>'+
+    unitsOf[R].map(ui=>{const c=unitStats(R,o,ui)||{};return '<tr><td class="l">'+esc(unitLabel(ui,true))+'</td>'+['k','o','s','l','r','d','i','m','v'].map(k=>'<td>'+(c[k]||0)+'</td>').join('')+'</tr>';}).join('')+'</table>';});
+  h+='<details class="hid"><summary>'+esc(T('change_summary'))+'</summary><div class="inner"><p class="muted">'+esc(T('change_hint'))+'</p>'+cs+'</div></details>';
+  return {html:h,bind(){
+    $('#mr').onchange=e=>go('map',{r:e.target.value});
+    $$('.heat').forEach(c=>c.onclick=()=>go('words',{a:R,b:c.dataset.o,s:c.dataset.u}));
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: review */
+function viewReview(){
+  const rev=store.get('rev',{});
+  const items=[];
+  D.REV.para.forEach(r=>items.push({id:'P|'+r.witness+'|'+r.line+'|'+r.issue,kind:'boundary',r}));
+  D.REV.hyph.forEach(r=>items.push({id:'H|'+r.witness+'|'+r.line_a,kind:'hyphen',r}));
+  const radio=(id,v,label,cur)=>'<label style="margin-inline-end:12px"><input type="radio" name="'+esc(id)+'" value="'+v+'" '+(cur===v?'checked':'')+'> '+esc(label)+'</label>';
+  const done=items.filter(it=>rev[it.id]&&rev[it.id].v).length;
+  let h='<div class="viewhead"><h1>'+esc(T('review_title'))+'</h1><div class="ctl"><span>&nbsp;</span><div style="display:flex;gap:6px"><button class="btn pri" id="rexp">'+esc(T('export_csv'))+'</button><button class="btn" id="rres">'+esc(T('reset'))+'</button></div></div><span class="muted">'+done+' / '+items.length+'</span></div><p class="help">'+esc(T('review_help'))+'</p>';
+  items.forEach(it=>{
+    const r=it.r,cur=(rev[it.id]||{}).v,cm=(rev[it.id]||{}).c||'';
+    h+='<div class="item" data-id="'+esc(it.id)+'"><div class="pmeta" style="margin-bottom:6px"><span class="badge">'+esc(it.kind==='boundary'?T('boundary'):T('hyphen'))+'</span><span style="color:'+WCOL[r.witness]+'">'+esc(T(r.witness))+'</span>'+(it.kind==='boundary'?'<span>'+esc(r.printed_label||'')+'</span><span>'+esc(r.line)+'</span><span>'+esc(r.issue)+'</span>':'<span>'+esc(r.line_a)+'</span>')+'</div>';
+    if(it.kind==='boundary'){
+      h+='<div class="ctx"><span class="muted">… '+esc(r.text_before)+'</span><mark> ¶ </mark>'+esc(r.text_after)+' …</div>'+(r.other_context?'<div class="pmeta" style="margin-top:4px"><span>'+esc(T('other_ctx'))+' ('+esc(T(r.other_witness||''))+'): </span></div><div class="ctx" style="font-size:15px;color:var(--muted)">'+esc(r.other_context)+'</div>':'');
+    }else{
+      h+='<div class="ctx">'+esc(r.line_a_text)+'<br>'+esc(r.line_b_text)+'</div><div class="pmeta" style="margin-top:4px"><span>'+esc(T('joined'))+': '+esc(r.reading_joined)+'</span><span>'+esc(T('hyphenated'))+': '+esc(r.reading_hyphenated)+'</span><span>'+esc(T('chosen'))+': '+esc(r.chosen)+'</span></div>';
+    }
+    h+='<div style="margin-top:8px">'+radio(it.id,'ok',T('v_ok'),cur)+radio(it.id,'bad',T('v_bad'),cur)+radio(it.id,'unsure',T('v_unsure'),cur)+'</div><input type="text" class="rc" placeholder="'+esc(T('comment'))+'" value="'+esc(cm)+'" style="margin-top:6px;width:100%;padding:6px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg)"></div>';
+  });
+  return {html:h,bind(){
+    const save=()=>{const m={};$$('.item').forEach(el=>{const id=el.dataset.id;const rad=$('input[type=radio]:checked',el);const c=$('.rc',el).value;if(rad||c)m[id]={v:rad?rad.value:'',c};});store.set('rev',m);};
+    $$('.item input').forEach(i=>i.onchange=()=>{save();$('.muted',$('.viewhead')).textContent=$$('.item input[type=radio]:checked').length+' / '+items.length;});
+    $$('.item .rc').forEach(i=>i.onchange=save);
+    $('#rexp').onclick=()=>{save();const m=store.get('rev',{});const rows=items.map(it=>({kind:it.kind,witness:it.r.witness,line:it.kind==='boundary'?it.r.line:it.r.line_a,issue:it.kind==='boundary'?it.r.issue:'hyphen',system_choice:it.kind==='hyphen'?it.r.chosen:'',verdict:(m[it.id]||{}).v||'',comment:(m[it.id]||{}).c||''}));downloadCSV('review_verdicts.csv',rows);};
+    $('#rres').onclick=()=>{if(confirm('Reset all review decisions?')){store.set('rev',{});render();}};
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: docs */
+function stateHTML(){
+  const m=D.meta; const nP={},nW={};
+  WIT.forEach(w=>{nP[w]=0;nW[w]=0;});
+  U.forEach(u=>{if(u.type==='protocol'){nW[u.w]+=u.nw;nP[u.w]+=u.p1-u.p0;}});
+  const kinds={};Object.keys(D.EK).forEach(k=>{kinds[k]={};D.EK[k].forEach(e=>{kinds[k][e[3]]=(kinds[k][e[3]]||0)+1;});});
+  let h='<table class="t"><tr><th class="l"></th>'+WIT.map(w=>'<th>'+esc(T(w))+'</th>').join('')+'</tr>'+
+   '<tr><td class="l">'+esc(T('protocol'))+'</td>'+WIT.map(w=>'<td>'+unitsOf[w].length+'</td>').join('')+'</tr>'+
+   '<tr><td class="l">'+esc(T('paragraphs'))+'</td>'+WIT.map(w=>'<td>'+nP[w]+'</td>').join('')+'</tr>'+
+   '<tr><td class="l">'+esc(T('words'))+'</td>'+WIT.map(w=>'<td>'+nW[w]+'</td>').join('')+'</tr></table><br>';
+  h+='<table class="t"><tr><th class="l"></th><th>'+esc(T('identical'))+'</th><th>%</th><th>'+esc(T('k_same'))+'</th><th>'+esc(T('k_split'))+'</th><th>'+esc(T('k_merge'))+'</th><th>'+esc(T('k_regroup'))+'</th></tr>';
+  Object.keys(m.aligned_equal_words).forEach(k=>{const [x,y]=k.split('|');const eq=m.aligned_equal_words[k];const st=m.stream_words[k];const kc=kinds[k]||{};
+    h+='<tr><td class="l">'+esc(T(x))+' ⇄ '+esc(T(y))+'</td><td>'+eq+' / '+st[0]+'</td><td>'+Math.round(eq/st[0]*100)+'%</td><td>'+(kc.same||0)+'</td><td>'+(kc.split||0)+'</td><td>'+(kc.merge||0)+'</td><td>'+(kc.regroup||0)+'</td></tr>';});
+  h+='</table><p class="muted">'+esc(String(m.groups))+' groups · '+esc(String(m.tokens))+' tokens · build '+esc(m.build)+'</p>';
+  return h;
+}
+function sourcesHTML(){
+  const s=D.meta.sources;
+  return '<table class="t"><tr><th class="l">file</th><th>sha256</th><th>prep</th></tr>'+WIT.map(w=>'<tr><td class="l">'+esc(s[w].file)+'</td><td style="font-family:ui-monospace,monospace;font-size:11px;direction:ltr">'+esc(s[w].sha256.slice(0,24))+'…</td><td>'+esc(s[w].prep_build)+'</td></tr>').join('')+'</table>';
+}
+function viewDocs(){
+  const html=(DOCS[state.lang]||DOCS.en).replace('{{STATE}}',stateHTML()).replace('{{SOURCES}}',sourcesHTML());
+  return {html:'<div class="viewhead"><h1>'+esc(T('docs_title'))+'</h1></div><div class="doc">'+html+'</div>',bind(){}};
+}
+
+
+/* ------------------------------------------------------------ protocol strip + shared bits */
+function stripHTML(units,cur,view,paramsFor){
+  return '<div class="strip">'+units.map(ui=>{const u=U[ui];const lab=u.w==='SH'?u.label.replace(/\.$/,''):String(u.canon);const sub=u.w==='B3'?'№'+u.seq:'';
+    return '<a href="#/'+view+'?'+qs(paramsFor(ui))+'" class="'+(ui===cur?'on':'')+'" title="'+esc(unitLabel(ui))+'">'+esc(lab)+(sub?'<small>'+sub+'</small>':'')+'</a>';}).join('')+'</div>';
+}
+function identityShare(c){const tot=KEYS_ALL.reduce((a,k)=>a+(c[k]||0),0)||1;return ((c.e||0)+(c.k||0)+(c.o||0)+(c.v||0))/tot;}
+function copyText(txt,done){
+  const fin=()=>{if(done)done();};
+  const legacy=()=>{const ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();let ok=false;try{ok=document.execCommand('copy');}catch(e){}ta.remove();if(ok)fin();else window.prompt('',txt);};
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(fin,legacy);}else legacy();
+}
+function flashRow(sel){const el=$(sel);if(el){el.scrollIntoView({block:'center'});el.classList.add('flash');}}
+
+function miniFlowSVG(){
+  const W=520,H=300,nw=12,gap=2,minh=3,xs={B3:6,B2:254,SH:502},nodes={};
+  ['B3','B2','SH'].forEach(w=>{const us=unitsOf[w],tot=us.reduce((a,ui)=>a+U[ui].nw,0);const k=(H-gap*(us.length-1)-minh*us.length)/tot;let y=0;us.forEach(ui=>{const h=minh+U[ui].nw*k;nodes[ui]={x:xs[w],y,h};y+=h+gap;});});
+  const links=[];(D.PL['B2|B3']||[]).forEach(([a,b,c])=>links.push({a:b,b:a,c,canon:U[a].canon}));(D.PL['B2|SH']||[]).forEach(([a,b,c])=>links.push({a,b,c,canon:U[a].canon}));
+  const side={},segL={},segR={};
+  links.forEach((lk,i)=>{(side[lk.a+'R']=side[lk.a+'R']||[]).push({id:i,c:lk.c,other:nodes[lk.b].y});(side[lk.b+'L']=side[lk.b+'L']||[]).push({id:i,c:lk.c,other:nodes[lk.a].y});});
+  Object.keys(side).forEach(k=>{const ui=+k.slice(0,-1),sd=k.slice(-1);const al=allocate(nodes[ui].y,nodes[ui].h,side[k]);Object.keys(al).forEach(id=>{(sd==='R'?segL:segR)[id]=al[id];});});
+  let svg='<svg class="herofx" viewBox="0 0 '+(W+8)+' '+H+'" preserveAspectRatio="xMidYMid meet" aria-hidden="true">';
+  links.forEach((lk,i)=>{const a=nodes[lk.a],b=nodes[lk.b],x1=a.x+nw,x2=b.x,xm=(x1+x2)/2,ya=segL[i],yb=segR[i];
+    svg+='<path d="M'+x1+' '+ya[0]+' C'+xm+' '+ya[0]+' '+xm+' '+yb[0]+' '+x2+' '+yb[0]+' L'+x2+' '+yb[1]+' C'+xm+' '+yb[1]+' '+xm+' '+ya[1]+' '+x1+' '+ya[1]+' Z" fill="hsl('+hue(lk.canon)+',75%,62%)" fill-opacity=".42"/>';});
+  Object.keys(nodes).forEach(ui=>{const n=nodes[ui];svg+='<rect x="'+n.x+'" y="'+n.y+'" width="'+nw+'" height="'+n.h+'" rx="2" fill="#fff" fill-opacity=".85"/>';});
+  return svg+'</svg>';
+}
+/* ------------------------------------------------------------ VIEW: home */
+function viewHome(){
+  const stat=(n,l)=>'<div class="stat"><b dir="ltr" style="text-align:start">'+n+'</b><span>'+esc(l)+'</span></div>';
+  const m=D.meta; let nW=0,nP=0; U.forEach(u=>{if(u.type==='protocol'&&u.w==='B2'){nW+=u.nw;nP+=u.p1-u.p0;}});
+  const eq=m.aligned_equal_words['B2|B3'],eq2=m.aligned_equal_words['B2|SH'],st=m.stream_words;
+  const last=store.get('last',null);
+  const cardDefs=[['read','ttl_read','cd_read'],['flow','nav_flow','cd_flow'],['protocol','nav_protocol','cd_protocol'],['words','nav_words','cd_words'],['variants','ttl_variants','cd_variants'],['search','nav_search','cd_search'],['map','nav_map','cd_map'],['notes','ttl_notes','cd_notes']];
+  // ---- where to look first (computed from the data)
+  const ins=[];
+  const stA=(k)=>(D.ST[k]||[]).filter(e=>U[e[0]].w===k.split('|')[0]);
+  ['B2|B3','B2|SH'].forEach(k=>{const [a,b]=k.split('|');
+    stA(k).filter(e=>(e[1].v||0)>=40).sort((x,y)=>(y[1].v||0)-(x[1].v||0)).slice(0,2).forEach(e=>ins.push({href:'#/words?'+qs({a,b,s:e[0]}),t:fmt(T('ins_moved'),{w:T(a),p:U[e[0]].canon,n:e[1].v,o:T(b)}),d:T('ins_moved_d')}));});
+  [['B2|B3','ins_diff'],['B2|SH','ins_diff']].forEach(([k,key])=>{const [a,b]=k.split('|');
+    const arr=stA(k).map(e=>[e[0],identityShare(e[1])]).sort((x,y)=>x[1]-y[1]).slice(0,3);
+    ins.push({href:'#/words?'+qs({a,b,s:arr[0][0]}),t:fmt(T(key),{a:T(a),b:T(b)}),d:arr.map(x=>T('protocol')+' '+U[x[0]].canon+' ('+Math.round(x[1]*100)+'%)').join(' · ')});});
+  const byS=new Map();(D.PL['B2|SH']||[]).forEach(([a,b,c])=>{if(c>=80){if(!byS.has(b))byS.set(b,[]);byS.get(b).push([U[a].canon,c]);}});
+  Array.from(byS.entries()).filter(([b,l])=>l.length>=2).sort((x,y)=>y[1].length-x[1].length).slice(0,2).forEach(([b,l])=>ins.push({href:'#/protocol?'+qs({b:'SH',u:b}),t:fmt(T('ins_merge'),{sh:U[b].label.replace(/\.$/,''),list:l.map(x=>x[0]).sort((p,q)=>p-q).join(', ')}),d:T('ins_merge_d')}));
+  let h='<section class="hero"><div class="eyebrow"><span class="plate sm"></span><span class="eb">'+esc(T('hero_eyebrow'))+'</span></div>'+miniFlowSVG()+
+    '<h1>'+esc(T('title'))+'</h1><p>'+esc(T('home_desc'))+'</p><div class="cta"><a class="btn pri" href="#/read?b=B2">'+esc(T('cta_read'))+'</a><a class="btn" href="#/flow">'+esc(T('nav_flow'))+'</a><a class="btn" href="#/search">'+esc(T('nav_search'))+'</a><a class="btn" href="legacy/index.html">'+esc(T('legacy'))+'</a></div>'+
+    '<div class="wits">'+WIT.map(w=>'<span><i style="background:'+WCOL[w]+'"></i>'+esc(T(w+'f'))+'</span>').join('')+'</div></section>';
+  if(last&&VIEWFN[last.view])h+='<div class="sect"><h2>'+esc(T('resume'))+'</h2></div><div class="quick"><a class="btn" href="#/'+last.view+'?'+qs(last.params)+'">'+svgi('read','').replace('<svg','<svg style="width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;vertical-align:-3px"')+' '+esc(T('nav_'+last.view))+'</a></div>';
+  h+='<div class="sect"><h2>'+esc(T('sect_quick'))+'</h2></div><div class="quick">'+
+    [['B2','B3'],['B2','SH'],['B3','SH']].map(([a,b])=>'<a class="btn" href="#/variants?'+qs({a,b})+'"><span style="color:'+WCOL[a]+'">●</span> '+esc(T(a))+' ⇄ <span style="color:'+WCOL[b]+'">●</span> '+esc(T(b))+' · '+esc(T('nav_variants'))+'</a>').join('')+
+    '<a class="btn" href="#/words?s=intro&x=SHI1&y=SHI2">'+esc(T('intros'))+'</a></div>';
+  h+='<div class="stats">'+stat(unitsOf.B2.length+' / '+unitsOf.B3.length+' / '+unitsOf.SH.length,T('protocol')+' B2 / B3 / SH')+stat(nP,T('paragraphs')+' (B2)')+stat(nW.toLocaleString(),T('words')+' (B2)')+stat(Math.round(eq/st['B2|B3'][0]*100)+'%',T('B2')+' ⇄ '+T('B3')+' · '+T('identical'))+stat(Math.round(eq2/st['B2|SH'][0]*100)+'%',T('B2')+' ⇄ '+T('SH')+' · '+T('identical'))+'</div>';
+  if(ins.length)h+='<div class="sect"><h2>'+esc(T('sect_where'))+'</h2></div><div class="insights">'+ins.map(i=>'<a class="insight" href="'+i.href+'"><b>'+esc(i.t)+'</b><span>'+esc(i.d)+'</span></a>').join('')+'</div>';
+  h+='<div class="sect"><h2>'+esc(T('sect_tools'))+'</h2></div><div class="cards">'+cardDefs.map(([v,t,d])=>'<a class="card" href="#/'+v+'"><div class="ic">'+svgi(v)+'</div><h3>'+esc(T(t))+'</h3><p>'+esc(T(d))+'</p></a>').join('')+
+    '<a class="card legacy" href="legacy/index.html"><div class="ic">'+svgi('back')+'</div><h3>'+esc(T('legacy'))+'</h3><p>'+esc(T('legacy_desc'))+'</p></a><a class="card" href="#/docs"><div class="ic">'+svgi('docs')+'</div><h3>'+esc(T('nav_docs'))+'</h3><p>'+esc(T('cd_docs'))+'</p></a></div>';
+  return {html:h,bind(){}};
+}
+
+/* ------------------------------------------------------------ VIEW: variants list */
+const _vcache={};
+function allVariants(A,B){
+  const key=A+'|'+B+'|'+(state.caseDiff?1:0)+(state.punct?1:0);
+  if(_vcache[key])return _vcache[key];
+  const mm=getMap(A,B),ai=WIT.indexOf(A),bi=WIT.indexOf(B);const out=[];let n=0;
+  groupsForBase(A).forEach(r=>{const g=D.G[r.gi],pa=g[ai],pb=g[bi];if(!pa.length||!pb.length)return;
+    const items=mergeRange(mm,P[pa[0]].g0,P[pa[pa.length-1]].g1,P[pb[0]].g0,P[pb[pb.length-1]].g1);
+    changeBlocks(items,{unit:r.unit,gi:r.gi,pa:pa[0],pb:pb[0],A_par:pa.map(i=>P[i].id).join(' '),B_par:pb.map(i=>P[i].id).join(' ')}).forEach(b=>{b.id=n++;out.push(b);});});
+  return (_vcache[key]=out);
+}
+const VCODES=['d','i','r','l','s','m','v','k','o','p'];
+function viewVariants(){
+  const p=route.params;
+  const A=WIT.includes(p.a)?p.a:'B2';let B=WIT.includes(p.b)?p.b:(A==='B2'?'B3':'B2');if(A===B)B=WIT.find(w=>w!==A);
+  const unitSel=p.u==='all'||!p.u?'all':+p.u; const q=(p.q||'').trim().toLowerCase();
+  const sel0=p.t?p.t.split(','):VCODES.slice(); const page=Math.max(1,+p.pg||1); const PER=80;
+  const all=allVariants(A,B);
+  let base=all.filter(r=>(unitSel==='all'||r.unit===unitSel)&&(!q||(r.A+' '+r.B+' '+r.before+' '+r.after).toLowerCase().indexOf(q)>=0));
+  const counts={};base.forEach(r=>{counts[r.code]=(counts[r.code]||0)+1;});
+  const rows=base.filter(r=>sel0.includes(r.code));
+  const trunc=(t,n)=>t.length>n?t.slice(0,n)+'…':t;
+  let h='<div class="viewhead"><h1>'+esc(T('ttl_variants'))+'</h1>'+sel('va',T('pair_a'),WIT.map(w=>[w,T(w+'f')]),A)+sel('vb',T('pair_b'),WIT.filter(w=>w!==A).map(w=>[w,T(w+'f')]),B)+
+    sel('vu',T('protocol'),[['all',T('var_all')]].concat(unitsOf[A].map(ui=>[ui,unitLabel(ui)])),unitSel)+
+    '<label class="ctl"><span>'+esc(T('var_text'))+'</span><input type="text" id="vq" value="'+esc(p.q||'')+'" placeholder="…" style="font-family:var(--serif);font-size:15px;direction:ltr"></label>'+
+    '<div class="ctl"><span>&nbsp;</span><button class="btn" id="vcsv">'+esc(T('export_diff'))+'</button></div></div>';
+  h+='<div class="tchips" style="margin:0 0 12px">'+VCODES.map(c=>'<span class="tchip '+(sel0.includes(c)?'on':'')+'" data-c="'+c+'"><span class="sw" style="background:var('+TYPE_COL[c]+')"></span>'+esc(T('t_'+c))+' <b>'+(counts[c]||0)+'</b></span>').join('')+'</div>';
+  h+='<p class="help">'+esc(fmt(T('var_count'),{n:rows.length}))+'</p>';
+  if(!rows.length)h+='<p class="help">'+esc(T('no_results'))+'</p>';
+  else{
+    h+='<table class="vt"><tr><th>#</th><th>'+esc(T('protocol'))+'</th><th>'+esc(T('col_type'))+'</th><th style="color:'+WCOL[A]+'">'+esc(T(A))+'</th><th style="color:'+WCOL[B]+'">'+esc(T(B))+'</th><th>'+esc(T('col_context'))+'</th></tr>';
+    rows.slice((page-1)*PER,page*PER).forEach((r,i)=>{h+='<tr data-u="'+r.unit+'" data-gi="'+r.gi+'" style="cursor:pointer"><td class="muted">'+((page-1)*PER+i+1)+'</td><td style="white-space:nowrap">'+esc(unitLabel(r.unit,true))+'<div class="muted" style="font-size:11px">¶'+pnum(r.pa)+'</div></td><td style="white-space:nowrap"><span class="ty" style="background:var('+TYPE_COL[r.code]+')"></span>'+esc(T('t_'+r.code))+'</td><td class="v" title="'+esc(r.A)+'">'+(r.A?esc(trunc(r.A,160)):'<span class="muted">—</span>')+'</td><td class="v" title="'+esc(r.B)+'">'+(r.B?esc(trunc(r.B,160)):'<span class="muted">—</span>')+'</td><td class="ctxc">'+esc(r.before)+' <b style="color:var(--ink)">⟦…⟧</b> '+esc(r.after)+'</td></tr>';});
+    h+='</table>';
+    const pages=Math.ceil(rows.length/PER);
+    if(pages>1)h+='<div style="display:flex;gap:6px;align-items:center;margin:14px 0"><button class="btn sm" id="vprev" '+(page<=1?'disabled':'')+'>‹</button><span class="muted">'+page+' / '+pages+'</span><button class="btn sm" id="vnext" '+(page>=pages?'disabled':'')+'>›</button></div>';
+  }
+  return {html:h,bind(){
+    const mk=o=>go('variants',Object.assign({a:A,b:B,u:unitSel,q:p.q||'',t:p.t||'',pg:''},o));
+    $('#va').onchange=e=>{const a=e.target.value;go('variants',{a,b:a===B?WIT.find(w=>w!==a):B});};
+    $('#vb').onchange=e=>mk({b:e.target.value});$('#vu').onchange=e=>mk({u:e.target.value});
+    let tmr;$('#vq').oninput=e=>{clearTimeout(tmr);const v=e.target.value;tmr=setTimeout(()=>{mk({q:v});const i=$('#vq');i.focus();i.setSelectionRange(v.length,v.length);},350);};
+    $$('.tchip').forEach(c=>c.onclick=()=>{const cur=new Set(sel0);const k=c.dataset.c;if(cur.has(k))cur.delete(k);else cur.add(k);mk({t:VCODES.filter(x=>cur.has(x)).join(',')});});
+    $$('table.vt tr[data-u]').forEach(tr=>tr.onclick=()=>go('words',{a:A,b:B,s:tr.dataset.u,row:tr.dataset.gi}));
+    const pv=$('#vprev'),nx=$('#vnext');if(pv)pv.onclick=()=>mk({pg:page-1});if(nx)nx.onclick=()=>mk({pg:page+1});
+    $('#vcsv').onclick=()=>downloadCSV('variants_'+A+'_'+B+'.csv',rows.map(r=>({pair:A+' vs '+B,protocol:unitLabel(r.unit,true),A_paragraphs:r.A_par,B_paragraphs:r.B_par,type:r.type,A:r.A,B:r.B,before:r.before,after:r.after})));
+  }};
+}
+
+/* ------------------------------------------------------------ VIEW: my notes */
+function viewNotes(){
+  const notes=loadNotes().slice().sort((a,b)=>b.ts.localeCompare(a.ts));
+  let h='<div class="viewhead"><h1>'+esc(T('ttl_notes'))+'</h1><div class="ctl"><span>&nbsp;</span><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn pri" id="ncsv">'+esc(T('export_csv'))+'</button><button class="btn" id="njson">'+esc(T('export_json'))+'</button><label class="btn" style="cursor:pointer">'+esc(T('import_json'))+'<input type="file" id="nimp" accept=".json" hidden></label><button class="btn" id="nclr">'+esc(T('clear_all'))+'</button></div></div><span class="muted">'+notes.length+'</span></div><p class="help">'+esc(T('notes_help'))+'</p>';
+  if(!notes.length)h+='<div class="panel muted">'+esc(T('notes_empty'))+'</div>';
+  notes.forEach(n=>{const g=resolveNote(n);const pi=PIDX.get(n.par);const u=pi!==undefined?P[pi].u:null;
+    h+='<div class="item" data-id="'+n.id+'"><div class="pmeta" style="margin-bottom:6px"><span class="badge">'+esc(T(n.kind==='ocr'?'note_kind_ocr':'note_kind_note'))+'</span><span style="color:'+WCOL[n.w]+'">'+esc(T(n.w))+'</span>'+(u!==null?'<span>'+esc(unitLabel(u,true))+'</span><span>¶'+pnum(pi)+'</span>':'')+'<span>'+esc(T('pg_ref'))+' '+n.page+'</span><span>'+esc(n.ts.slice(0,10))+'</span></div>'+
+      '<div class="ctx"><span class="muted">'+esc(n.before)+'</span> <mark>'+esc(n.token)+'</mark> <span class="muted">'+esc(n.after)+'</span>'+(n.fix?' &nbsp;→&nbsp; <b>'+esc(n.fix)+'</b>':'')+'</div>'+(n.text?'<div style="margin-top:6px">'+esc(n.text)+'</div>':'')+
+      '<div style="margin-top:8px;display:flex;gap:6px">'+(g>=0?'<a class="btn sm" href="#/read?'+qs({b:n.w,u:u,row:paraGroup[pi]>=0?paraGroup[pi]:''})+'">'+esc(T('open_ctx'))+'</a>':'')+'<button class="btn sm ndel">'+esc(T('delete'))+'</button></div></div>';});
+  return {html:h,bind(){
+    $$('.ndel').forEach(b=>b.onclick=()=>{const id=b.closest('.item').dataset.id;saveNotes(loadNotes().filter(n=>n.id!==id));render(true);});
+    const rows=()=>loadNotes().map(n=>({kind:n.kind,witness:n.w,paragraph:n.par,page:n.page,token:n.token,correction:n.fix,note:n.text,before:n.before,after:n.after,created:n.ts}));
+    $('#ncsv').onclick=()=>downloadCSV('my_notes.csv',rows().length?rows():[{note:'(no notes)'}]);
+    $('#njson').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(loadNotes(),null,1)],{type:'application/json'}));a.download='my_notes.json';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);};
+    $('#nimp').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{try{const inc=JSON.parse(t);const cur=loadNotes();const ids=new Set(cur.map(n=>n.id));inc.forEach(n=>{if(n&&n.id&&!ids.has(n.id))cur.push(n);});saveNotes(cur);render(true);}catch(err){alert('Invalid file');}});};
+    $('#nclr').onclick=()=>{if(confirm(T('clear_all')+'?')){saveNotes([]);render(true);}};
+  }};
+}
+
+/* ------------------------------------------------------------ render */
+const VIEWFN={home:viewHome,read:viewRead,flow:viewFlow,protocol:viewProtocol,words:viewWords,variants:viewVariants,search:viewSearch,map:viewMap,notes:viewNotes,review:viewReview,docs:viewDocs};
+function render(keep){
+  route=parseHash(); if(!VIEWFN[route.view])route.view='home';
+  const sy=window.scrollY; hideTip();
+  applyChrome();
+  route.nav=null;
+  const v=VIEWFN[route.view]();
+  $('#main').className=state.co?'':'nocomp';
+  $('#main').innerHTML=v.html;
+  if(window.__fillPlates)window.__fillPlates();
+  v.bind();
+  if(route.view!=='home'&&route.view!=='docs')store.set('last',{view:route.view,params:route.params});
+  if(state.typesOpen)$('#main').classList.add('types');
+  window.scrollTo(0,keep?sy:0);
+}
+document.addEventListener('keydown',e=>{
+  if(/INPUT|TEXTAREA|SELECT/.test((e.target.tagName||'')))return;
+  if(e.key==='['&&route.nav)route.nav.prev();
+  else if(e.key===']'&&route.nav)route.nav.next();
+  else if(e.key==='/'){e.preventDefault();go('search',{});}
+  else if(e.key==='d'){state.dark=!state.dark;store.set('dark',state.dark);applyChrome();}
+});
+route=parseHash();
+refreshNoteIdx();
+render();
+window.__app={state,go,render};
+})();
